@@ -83,13 +83,13 @@ async function syncTag(data) {
       title: videoInfo.title,
       url: `https://bilibili.com/video/${data.bvid}?p=${currentEpisode}`,
       cover: videoInfo.pic,
-      duration: videoInfo.duration,
+      durationSeconds: videoInfo.duration,
       episodes: videoInfo.videos,
       currentEpisode: currentEpisode,
       status: status,
       notes: "",
       ownerName: videoInfo.owner.name,
-      watchedDuration: watchedDuration
+      watchedDurationSeconds: watchedDuration
     };
 
     console.log('Background: Syncing to /tagVideo...', payload);
@@ -127,7 +127,7 @@ async function syncProgress(data) {
 
     const result = await AioApi.request('/b-video/syncProgress', {
       method: 'POST', headers, transport: videoTransport, requireToken: false, fullResponse: true, errorMessage: '同步进度失败',
-      body: {bvid: data.bvid, currentEpisode, watchedDuration}
+      body: {bvid: data.bvid, currentEpisode, watchedDurationSeconds: watchedDuration}
     });
     return { ...result, skipped: false, totalProgress: progress };
   } catch (error) {

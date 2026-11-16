@@ -145,7 +145,7 @@ async function captureAsset(message) {
   let body = changes;
   if (kind === 'wardrobe') {
     // Wardrobe saves a full form; retain fields outside this editor, especially season.
-    const keys = [...ASSET_EDIT_FIELDS.wardrobe, 'season', 'purchaseDate', 'price'];
+    const keys = [...ASSET_EDIT_FIELDS.wardrobe, 'season', 'purchaseDate', 'purchasePrice'];
     body = Object.fromEntries(keys.filter(key => current[key] != null).map(key => [key, current[key]]));
     if (typeof body.season === 'string') body.season = body.season.split(',').filter(Boolean);
     Object.assign(body, changes);

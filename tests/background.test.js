@@ -146,10 +146,10 @@ test('saved device updates only edited fields under original string ID and verif
  assert.equal((await w.send(message)).success,true);assert.equal(puts,1,'retry reads already applied fields without another write');
 });
 test('saved wardrobe update preserves season and purchase fields outside the editor',async()=>{
- let current={id:'9007199254740993123',name:'shirt',season:'春,秋',price:189.04,purchaseDate:'2026-10-27',categoryId:'9007199254740993555'};
+ let current={id:'9007199254740993123',name:'shirt',season:'春,秋',purchasePrice:189.04,purchaseDate:'2026-10-27',categoryId:'9007199254740993555'};
  const w=await savedAssetWorker('wardrobe',async(url,options)=>{
   assert.match(url,/\/wardrobe\/items\/9007199254740993123$/);
-  if(options.method==='PUT'){const body=JSON.parse(options.body);assert.deepEqual(body.season,['春','秋']);assert.equal(body.price,189.04);assert.equal(body.purchaseDate,'2026-10-27');assert.equal(body.categoryId,'9007199254740993555');assert.equal(body.id,undefined);Object.assign(current,body,{season:'春,秋'});return new Response(JSON.stringify({code:0,data:null}));}
+  if(options.method==='PUT'){const body=JSON.parse(options.body);assert.deepEqual(body.season,['春','秋']);assert.equal(body.purchasePrice,189.04);assert.equal(body.purchaseDate,'2026-10-27');assert.equal(body.categoryId,'9007199254740993555');assert.equal(body.id,undefined);Object.assign(current,body,{season:'春,秋'});return new Response(JSON.stringify({code:0,data:null}));}
   return new Response(JSON.stringify({code:0,data:current}));
  });
  const result=await w.send({...w.message,base:{name:'shirt'},changes:{name:'updated shirt'}});assert.equal(result.success,true);assert.equal(result.data.name,'updated shirt');

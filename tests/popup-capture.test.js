@@ -16,7 +16,7 @@ async function until(predicate) {
   throw new Error('Popup did not settle');
 }
 
-async function popup(protocolAt = () => HANDOFF_PROTOCOL) {
+async function popup(protocolAt = () => HANDOFF_PROTOCOL, settings = {}) {
   const dom = new JSDOM(read('popup.html'), {url: 'https://extension.test/popup.html', runScripts: 'outside-only'});
   const w = dom.window, calls = [], scripts = [];
   const close = w.close.bind(w);
@@ -26,7 +26,10 @@ async function popup(protocolAt = () => HANDOFF_PROTOCOL) {
     runtime: {sendMessage: async message => {
       calls.push(structuredClone(message));
       if (message.type === 'DOUBAN_AUTO_SETTINGS_GET') return {success: true, data: {enabled: false}};
-      if (message.type === 'CAPTURE_CONFIG_GET') return {success: true, data: {base: 'https://api.test.invalid/api', configured: true, handoffProtocol: protocolAt(++configReads)}};
+      if (message.type === 'CAPTURE_CONFIG_GET') return {success: true, data: {base: 'https://api.test.invalid/api', configured: true, handoffProtocol: protocolAt(++configReads), ...settings}};
+      if (message.type === 'CAPTURE_AUTH_CONNECT') {
+        return {success: true, data: {...settings, configured: true, account: '插件测试账号'}};
+      }
       if (message.type === 'CAPTURE_OPEN') return {success: true, data: {id: 'capture-transfer'}};
       throw new Error('Unexpected message: ' + message.type);
     }},
@@ -66,5 +69,15 @@ test('current capture protocol extracts Douban data and opens one editor', async
     assert.deepEqual(ctx.calls.filter(message => message.type === 'CAPTURE_OPEN'), [{type: 'CAPTURE_OPEN', capture}]);
     assert.equal(ctx.scripts.length, 2);
     assert(ctx.scripts.every(options => options.target.tabId === 7));
+  } finally { ctx.close(); }
+});
+
+test('opening the unconnected official extension starts the AIO Life flow automatically', async () => {
+  const ctx = await popup(undefined, {
+    base: 'https://aiolife.top/api', configured: false, webLogin: true, autoLogin: true,
+  });
+  try {
+    await until(() => ctx.dom.window.document.querySelector('#auth-state').textContent === '插件测试账号');
+    assert.equal(ctx.calls.filter(message => message.type === 'CAPTURE_AUTH_CONNECT').length, 1);
   } finally { ctx.close(); }
 });

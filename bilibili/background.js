@@ -5,8 +5,7 @@
  * aiolife for Chrome - Background Service Worker
  */
 
-// Keep the Bilibili feature's existing browser-default request policy explicit.
-const videoTransport = Object.freeze({credentials: 'same-origin', redirect: 'follow', timeoutMs: null});
+const videoTransport = Object.freeze({timeoutMs: null});
 
 const videoTagStatuses = new Map([
   ['待看', 'not_started'],
@@ -66,6 +65,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
  * 调用同步打标接口 (更新后：先获取 B 站信息再调用 /tagVideo)
  */
 async function syncTag(data) {
+  const {scope} = await AioConfig.read();
   const status = videoTagStatuses.get(data.tag);
   if (!status) throw new Error('不支持的视频标记');
 
@@ -94,10 +94,9 @@ async function syncTag(data) {
 
     console.log('Background: Syncing to /tagVideo...', payload);
 
-    const headers = await AioConfig.authHeaders();
     const result = await AioApi.request('/b-video/tagVideo', {
-      method: 'POST', body: payload, headers, transport: videoTransport, fullResponse: true,
-      errorMessage: '标记视频失败', requireToken: false
+      method: 'POST', body: payload, scope, transport: videoTransport, fullResponse: true,
+      errorMessage: '标记视频失败'
     });
     return { ...result, totalProgress: progress };
   } catch (error) {
@@ -113,9 +112,9 @@ async function syncProgress(data) {
   console.log('Background: Syncing progress to server...', data);
 
   try {
-    const headers = await AioConfig.authHeaders();
     // 未配置授权或视频不在用户的记录中时，静默跳过，避免自动创建未标记的视频。
-    if (!headers.Authorization || !await getProgress(data.bvid, headers)) {
+    const config = await AioConfig.read();
+    if (!config.authToken || !await getProgress(data.bvid, config)) {
       return { code: 0, skipped: true };
     }
 
@@ -126,7 +125,7 @@ async function syncProgress(data) {
     const progress = videoInfo.duration > 0 ? Math.round((watchedDuration / videoInfo.duration) * 100) : 0;
 
     const result = await AioApi.request('/b-video/syncProgress', {
-      method: 'POST', headers, transport: videoTransport, requireToken: false, fullResponse: true, errorMessage: '同步进度失败',
+      method: 'POST', scope: config.scope, transport: videoTransport, fullResponse: true, errorMessage: '同步进度失败',
       body: {bvid: data.bvid, currentEpisode, watchedDurationSeconds: watchedDuration}
     });
     return { ...result, skipped: false, totalProgress: progress };
@@ -152,13 +151,13 @@ function calculateWatchedDuration(pages, currentEpisode, currentTime = 0) {
  * 按 BV 号精确查询当前用户已标记的视频，只发起一次读取请求。
  * 直接读取服务端记录，避免仅凭本地标记缓存漏掉其他设备添加的视频。
  */
-async function getProgress(bvid, headers) {
-  headers = headers || await AioConfig.authHeaders();
-  if (!headers.Authorization) return null;
+async function getProgress(bvid, config) {
+  config = config || await AioConfig.read();
+  if (!config.authToken) return null;
   if (typeof bvid !== 'string' || !/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new Error('BV 号格式错误');
 
   const result = await AioApi.request(`/b-video/by-bvid?bvid=${encodeURIComponent(bvid)}`, {
-    headers, transport: videoTransport, requireToken: false, fullResponse: true, errorMessage: '查询视频标记失败'
+    scope: config.scope, transport: videoTransport, fullResponse: true, errorMessage: '查询视频标记失败'
   });
   if (result.data === null) return null;
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)

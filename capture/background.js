@@ -158,8 +158,29 @@ async function captureAsset(message) {
 }
 async function captureMessage(message) {
   await captureCleanup;
-  if (message.type === 'CAPTURE_CONFIG_GET') {
-    const config = await AioConfig.read(); return {base: config.base, configured: Boolean(config.authToken), scope: config.scope, handoffProtocol: AioCapture.HANDOFF_PROTOCOL};
+  if (message.type === 'CAPTURE_AUTH_CONNECT') {
+    await AioBrowserAuth.start();
+    return captureMessage({type: 'CAPTURE_CONFIG_GET'});
+  }
+  if (message.type === 'CAPTURE_AUTH_DISCONNECT') {
+    await AioBrowserAuth.disconnect();
+    return captureMessage({type: 'CAPTURE_CONFIG_GET'});
+  }
+  if (message.type === 'CAPTURE_CONFIG_GET' || message.type === 'CAPTURE_AUTH_STATUS') {
+    let config = await AioConfig.read();
+    if (message.type === 'CAPTURE_AUTH_STATUS' && config.session && !config.session.needsLogin) {
+      try { config = await AioBrowserAuth.prepare(config); }
+      catch { config = await AioConfig.read(); }
+    }
+    return {
+      base: config.base,
+      configured: Boolean(config.authToken),
+      account: config.session?.displayName,
+      webLogin: AioConfig.webLoginAvailable(config.base),
+      autoLogin: config.base === AioConfig.DEFAULT_API,
+      scope: config.scope,
+      handoffProtocol: AioCapture.HANDOFF_PROTOCOL,
+    };
   }
   if (message.type === 'CAPTURE_CONFIG_SET') {
     await AioConfig.write(message); return captureMessage({type: 'CAPTURE_CONFIG_GET'});

@@ -52,13 +52,17 @@
     </section>
 
     <details class="settings" id="auth-settings">
-      <summary><svg class="icon"><use href="#icon-key"/></svg><span>连接设置</span><span class="auth-state" id="auth-state">未配置</span><svg class="icon settings-chevron"><use href="#icon-chevron"/></svg></summary>
+      <summary><svg class="icon"><use href="#icon-key"/></svg><span>连接设置</span><span class="auth-state" id="auth-state">未连接</span><svg class="icon settings-chevron"><use href="#icon-chevron"/></svg></summary>
+      <div class="settings-body account-actions">
+        <button type="button" id="connect-account">使用 AIO Life 登录</button>
+        <button type="button" id="disconnect-account" hidden>断开连接</button>
+      </div>
       <form id="auth-form" class="settings-body">
         <label for="api-base">API 地址（含 /api）</label>
         <div class="token-field"><input type="url" id="api-base" value="https://aiolife.top/api" required spellcheck="false"></div>
-        <label for="auth-token">Token</label>
-        <div class="token-field"><input type="password" id="auth-token" placeholder="粘贴 Token，留空不变" autocomplete="off" spellcheck="false"><button type="button" id="toggle-auth" class="icon-button" aria-label="显示 Token" aria-pressed="false"><svg class="icon"><use href="#icon-eye"/></svg></button></div>
-        <div class="settings-actions"><p>仅保存在当前浏览器</p><button type="button" id="clear-auth" class="icon-button" aria-label="清除已保存 Token" title="清除已保存 Token">×</button><button type="submit" id="save-auth">保存配置</button></div>
+        <label for="auth-token" id="manual-token-label" hidden>自定义服务 Token</label>
+        <div class="token-field" id="manual-token-field" hidden><input type="password" id="auth-token" placeholder="粘贴 Token，留空不变" autocomplete="off" spellcheck="false"><button type="button" id="toggle-auth" class="icon-button" aria-label="显示 Token" aria-pressed="false"><svg class="icon"><use href="#icon-eye"/></svg></button></div>
+        <div class="settings-actions"><p>仅保存在当前浏览器</p><button type="button" id="clear-auth" class="icon-button" hidden aria-label="清除已保存 Token" title="清除已保存 Token">×</button><button type="submit" id="save-auth">保存配置</button></div>
       </form>
     </details>
 

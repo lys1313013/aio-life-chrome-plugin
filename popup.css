@@ -73,3 +73,8 @@ body { width: 360px; font-size: 13px; }
 .auto-sync-setting p { margin-top: 8px; color: var(--muted); font-size: 10px; line-height: 1.7; }
 
 .auto-sync-setting p:empty { display: none; }
+
+.account-actions { display: flex; gap: 8px; padding-bottom: 0; }
+.account-actions button { min-height: 30px; }
+#auth-state { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[hidden] { display: none !important; }

@@ -9,22 +9,30 @@
     return result;
   }
   async function unwrap(response) { return (await envelope(response)).data; }
-  async function request(path, {method = 'GET', body, scope, headers: suppliedHeaders, fullResponse = false, errorMessage, uncertainWrite = false, requireToken = true, transport = {}} = {}) {
-    const config = await root.AioConfig.read();
-    if (scope && config.scope !== scope) throw new Error('连接账号或服务已变化，请重新采集页面，避免混用账号');
-    if (requireToken && !config.authToken) throw new Error('请先在插件连接设置中保存 Token');
-    const headers = suppliedHeaders ? {...suppliedHeaders} : {};
-    if (!suppliedHeaders && config.authToken) headers.Authorization = config.authToken;
-    if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
-    const options = {
-      method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
-      credentials: transport.credentials ?? 'omit', redirect: transport.redirect ?? 'error'
+  async function request(path, {method = 'GET', body, scope, fullResponse = false, errorMessage, uncertainWrite = false, requireToken = true, transport = {}} = {}) {
+    const initial = await root.AioConfig.read();
+    if (scope && initial.scope !== scope) throw new Error('连接账号或服务已变化，请重新采集页面，避免混用账号');
+    const prepare = (config, rejected) => root.AioBrowserAuth?.prepare(config, rejected) ?? config;
+    const config = await prepare(initial);
+    const send = async (active) => {
+      if (active.scope !== initial.scope) throw new Error('连接账号或服务已变化，请重新操作');
+      if (requireToken && !active.authToken) throw new Error('请打开浏览器插件，连接 AIO Life');
+      const headers = {};
+      if (active.authToken) headers.Authorization = active.authToken;
+      if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
+      const options = {
+        method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+        credentials: 'omit', redirect: 'error'
+      };
+      const timeoutMs = transport.timeoutMs === undefined ? 30000 : transport.timeoutMs;
+      if (timeoutMs !== null) options.signal = AbortSignal.timeout(timeoutMs);
+      try { return await fetch(active.base + path, options); }
+      catch (error) { error.uncertain = uncertainWrite; throw error; }
     };
-    const timeoutMs = transport.timeoutMs === undefined ? 30000 : transport.timeoutMs;
-    if (timeoutMs !== null) options.signal = AbortSignal.timeout(timeoutMs);
-    let response;
-    try { response = await fetch(config.base + path, options); }
-    catch (error) { error.uncertain = uncertainWrite; throw error; }
+    let response = await send(config);
+    if (response.status === 401 && config.session && !config.session.needsLogin) {
+      response = await send(await prepare(config, true));
+    }
     try {
       const result = await envelope(response, errorMessage);
       return fullResponse ? result : result.data;

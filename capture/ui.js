@@ -538,7 +538,7 @@ async function init() {
     $('remaining-assets').addEventListener('click', () => { if (editingSaved() && state.assetEdits.some(edit => Object.keys(assetChanges(edit)).length) && !confirm('切换会放弃尚未保存的修改，继续吗？')) return; state.result = null; delete state.assetEdits; $('result').hidden = true; render(); message('已保存物品不会重复录入，请选择其余商品。'); });
     $('preview').addEventListener('click', preview); $('capture-form').addEventListener('submit', commit);
     render();
-    if (!config.configured) { message('请先在工具栏插件的连接设置中配置 Token，然后重新采集。', true); return; }
+    if (!config.configured) { message('请先从浏览器工具栏打开插件并连接 AIO Life，然后重新采集。', true); return; }
     if (state.kind === 'purchase') {
       setBusy(true, '正在读取分类…');
       try { options = await api('/capture/options'); render(); } catch (error) { message('分类选项加载失败：' + error.message + '。请重新打开采集页面后重试。', true); }

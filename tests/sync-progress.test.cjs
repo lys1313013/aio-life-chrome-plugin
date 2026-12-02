@@ -15,7 +15,7 @@ function background({ token = 'test-token', lookup = { data: null }, queryCode =
     console: { log() {}, error() {} },
     URL, TextEncoder, crypto: webcrypto, AbortSignal, FormData,
     chrome: {
-      storage: { local: { get: storageGet || (async () => ({ authToken: token })) } },
+      storage: { local: { get: storageGet || (async () => ({ authToken: token, apiBaseUrl: 'https://test.invalid/api' })) } },
       runtime: { onMessage: { addListener: fn => listener = fn } }
     },
     fetch: async (url, options) => {
@@ -43,7 +43,7 @@ function background({ token = 'test-token', lookup = { data: null }, queryCode =
   };
 }
 
-const marked = { id: '9007199254740993', bvid: BVID, currentEpisode: 1, watchedDuration: 10 };
+const marked = { id: '9007199254740993', bvid: BVID, currentEpisode: 1, watchedDurationSeconds: 10 };
 
 test('未配置 Token 时不查询、不同步', async () => {
   const app = background({ token: '' });
@@ -56,7 +56,7 @@ test('未标记时仅精确查询一次，不调用写入接口', async () => {
   const app = background();
   assert.equal((await app.sync()).data.skipped, true);
   assert.equal(app.calls.length, 1);
-  assert.equal(app.calls[0].url, `https://aiolife.top/api/b-video/by-bvid?bvid=${BVID}`);
+  assert.equal(app.calls[0].url, `https://test.invalid/api/b-video/by-bvid?bvid=${BVID}`);
 });
 
 test('服务端已有记录才同步，保留分 P 和累计观看时长', async () => {
@@ -67,7 +67,7 @@ test('服务端已有记录才同步，保留分 P 和累计观看时长', async
   assert.equal(response.data.totalProgress, 63);
   const write = app.calls.at(-1);
   assert.equal(write.options.method, 'POST');
-  assert.deepEqual(JSON.parse(write.options.body), { bvid: BVID, currentEpisode: 2, watchedDuration: 125 });
+  assert.deepEqual(JSON.parse(write.options.body), { bvid: BVID, currentEpisode: 2, watchedDurationSeconds: 125 });
 });
 
 test('GET_PROGRESS 返回精确记录及字符串 ID，不扫描列表', async () => {
@@ -115,26 +115,20 @@ test('重新读取服务端记录，删除标记后不继续同步', async () =>
   assert.equal(app.calls.length - before, 1);
 });
 
-test('每次请求重读服务地址，精确查询和同步仍使用进入链路时读取的授权头及原有传输策略', async () => {
-  const reads = [];
-  const hosts = ['lookup.test', 'sync.test'];
+test('查询与写入之间切换服务时，旧授权不会发送到新服务', async () => {
+  let reads = 0;
   const app = background({
     lookup: {data: marked},
-    storageGet: async keys => {
-      reads.push(Array.from(keys));
-      if (reads.length === 1) return {authToken: 'initial-token'};
-      return {authToken: 'changed-token', apiBaseUrl: `https://${hosts[reads.length - 2]}/api`};
-    }
+    storageGet: async () => ++reads <= 2
+      ? {authToken: 'initial-token', apiBaseUrl: 'https://lookup.test/api'}
+      : {authToken: 'changed-token', apiBaseUrl: 'https://sync.test/api'}
   });
-  assert.equal((await app.sync()).success, true);
-  assert.deepEqual(reads, [['authToken'], ...hosts.map(() => ['authToken', 'apiBaseUrl'])]);
+  const response = await app.sync();
+  assert.equal(response.success, false);
+  assert.match(response.error, /账号或服务已变化/);
   const calls = app.calls.filter(call => !call.url.startsWith('https://api.bilibili.com/'));
-  assert.deepEqual(calls.map(call => new URL(call.url).hostname), hosts);
-  for (const {options} of calls) {
-    assert.equal(options.headers.Authorization, 'initial-token');
-    assert.equal(options.headers['Content-Type'], 'application/json');
-    assert.equal(options.credentials, 'same-origin');
-    assert.equal(options.redirect, 'follow');
-    assert.equal(options.signal, undefined);
-  }
+  assert.deepEqual(calls.map(call => new URL(call.url).hostname), ['lookup.test']);
+  assert.equal(calls[0].options.headers.Authorization, 'initial-token');
+  assert.equal(calls[0].options.credentials, 'omit');
+  assert.equal(calls[0].options.redirect, 'error');
 });

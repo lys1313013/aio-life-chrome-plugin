@@ -25,9 +25,9 @@ function summaryDouban(data, enabled) {
   const head = data.queue[0];
   return {enabled, state: head ? head.phase : 'idle', pending: data.queue.length, status: head?.status || data.last?.status, message: head?.error || null, result: data.last?.result || null};
 }
-async function notifyDouban(item, result) {
+async function notifyDouban(item, scope, result) {
   if (!Number.isInteger(item.tabId)) return;
-  try { await chrome.tabs.sendMessage(item.tabId, {type: 'DOUBAN_AUTO_RESULT', url: item.url, ...result}, {frameId: 0}); } catch { /* Page closed or navigated; queue remains in storage. */ }
+  try { await chrome.tabs.sendMessage(item.tabId, {type: 'DOUBAN_AUTO_RESULT', url: item.url, scope, ...result}, {frameId: 0}); } catch { /* Page closed or navigated; queue remains in storage. */ }
 }
 function safeDoubanMetadata(value) {
   if (!value || typeof value !== 'object') return {};
@@ -47,7 +47,7 @@ async function drainDouban(key, settings, manual) {
     if (Date.now() - item.createdAt >= 86400000) return {...summaryDouban(data, true), state: 'expired', message: '该请求超过 24 小时，请到 AIO Life 核实结果；不会自动重新创建或移除记录'};
     item.phase = 'sending'; delete item.error;
     await chrome.storage.local.set({[key]: data});
-    await notifyDouban(item, {state: 'sending', status: item.status});
+    await notifyDouban(item, settings.scope, {state: 'sending', status: item.status});
     try {
       const result = await AioApi.request('/capture/douban/sync', {method: 'POST', scope: settings.scope, uncertainWrite: true, body: {url: item.url, status: item.status, idempotencyKey: item.key, metadata: item.metadata}});
       const removed = item.status === 'removed';
@@ -56,7 +56,7 @@ async function drainDouban(key, settings, manual) {
       if (!validResult) { const error = new Error('服务未返回可确认的同步结果，请先核实 AIO Life 记录'); error.uncertain = true; throw error; }
       data.queue.shift(); data.last = {eventId: item.eventId, status: item.status, result, at: Date.now()};
       await chrome.storage.local.set({[key]: data});
-      await notifyDouban(item, {state: 'success', status: item.status, result});
+      await notifyDouban(item, settings.scope, {state: 'success', status: item.status, result});
       // Each queued action was separately confirmed on Douban. Never skip an earlier action.
       manual = false;
     } catch (error) {
@@ -65,7 +65,7 @@ async function drainDouban(key, settings, manual) {
       item.error = uncertain ? '同步结果待确认，请先在 AIO Life 核实；不会自动重试。' : error.message;
       await chrome.storage.local.set({[key]: data});
       const summary = {...summaryDouban(data, true), message: item.error};
-      await notifyDouban(item, summary); return summary;
+      await notifyDouban(item, settings.scope, summary); return summary;
     }
   }
   return {...summaryDouban(data, true), state: 'success'};
@@ -83,7 +83,7 @@ async function handleDoubanPage(message, sender) {
   }
   if (message.scope !== settings.scope) throw new Error('连接账号或服务已变化，请刷新豆瓣页面后重新操作；旧同步未发送到新账号');
   if (!settings.enabled) throw new Error('豆瓣标记自动同步尚未开启');
-  if (!settings.authToken) throw new Error('请先在插件连接设置中配置 Token');
+  if (!settings.authToken) throw new Error('请打开浏览器插件，连接 AIO Life');
   if (message.type === 'DOUBAN_AUTO_REMOVE_ARM') {
     if (!/^[a-zA-Z0-9-]{20,80}$/.test(message.eventId || '')) throw new Error('删除意图标识无效');
     await chrome.storage.local.set({[intentKey]: {eventId: message.eventId, scope: settings.scope, subjectId: identity.id, tabId: sender.tab.id, documentId: sender.documentId || null, expiresAt: Date.now() + 120000}});
@@ -135,7 +135,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (typeof message.enabled !== 'boolean') throw new Error('无效开关值');
         const current = await doubanSettings();
         if (message.enabled && !current.granted) throw new Error('请先允许访问豆瓣影视详情页');
-        if (message.enabled && !current.authToken) throw new Error('请先配置 AIO Life Token');
+        if (message.enabled && !current.authToken) throw new Error('请先连接 AIO Life');
         await chrome.storage.local.set({doubanAutoEnabled: message.enabled});
         try { await applyDoubanRegistration(message.enabled); } catch (error) { if (message.enabled) { await chrome.storage.local.set({doubanAutoEnabled: false}); try { await applyDoubanRegistration(false); } catch {} } throw error; }
       }
@@ -151,3 +151,19 @@ chrome.permissions.onRemoved?.addListener(async () => { const settings = await d
 async function restoreDoubanRegistration() { try { const settings = await doubanSettings(); await applyDoubanRegistration(settings.enabled); } catch { /* A later explicit settings action can retry registration. */ } }
 chrome.runtime.onStartup?.addListener(restoreDoubanRegistration);
 chrome.runtime.onInstalled?.addListener(restoreDoubanRegistration);
+
+// Reuse already-injected detail pages after connecting an account, without carrying over the previous detector's intents.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const previous = changes.browserSession?.oldValue;
+  const next = changes.browserSession?.newValue;
+  if (!changes.apiBaseUrl && !changes.authToken &&
+      previous?.userId === next?.userId && previous?.needsLogin === next?.needsLogin) return;
+  void (async () => {
+    const settings = await doubanSettings();
+    if (!settings.enabled) return;
+    const tabs = await chrome.tabs.query({url: DOUBAN_ORIGIN});
+    await Promise.allSettled(tabs.filter(tab => AioDoubanNative.movieIdentity(tab.url)).map(tab =>
+      chrome.tabs.sendMessage(tab.id, {type: 'DOUBAN_AUTO_ACCOUNT_CHANGED'}, {frameId: 0})));
+  })().catch(() => {});
+});

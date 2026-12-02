@@ -54,13 +54,13 @@ for (const [tag, status] of tags) {
     assert.equal(response.data.totalProgress, 63);
     const request = app.calls.at(-1);
     assert.equal(request.options.method, 'POST');
-    assert.equal(request.options.credentials, 'same-origin');
-    assert.equal(request.options.redirect, 'follow');
+    assert.equal(request.options.credentials, 'omit');
+    assert.equal(request.options.redirect, 'error');
     assert.equal(request.options.signal, undefined);
     assert.deepEqual(JSON.parse(request.options.body), {
       bvid: 'BVtarget', title: '测试视频', url: 'https://bilibili.com/video/BVtarget?p=2',
-      cover: 'https://i0.hdslb.com/test.jpg', duration: 200, episodes: 2,
-      currentEpisode: 2, status, notes: '', ownerName: '测试作者', watchedDuration: 125
+      cover: 'https://i0.hdslb.com/test.jpg', durationSeconds: 200, episodes: 2,
+      currentEpisode: 2, status, notes: '', ownerName: '测试作者', watchedDurationSeconds: 125
     });
   });
 }

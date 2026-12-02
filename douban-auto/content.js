@@ -3,7 +3,7 @@
   function start({document: doc, url, transport, requireTrusted = true}) {
     const identity = root.AioDoubanNative.movieIdentity(url);
     if (!identity) return null;
-    let detector = null, enabled = false, scope, notice, timer, intentReady = Promise.resolve();
+    let detector = null, enabled = false, scope, notice, timer, refreshVersion = 0, intentReady = Promise.resolve();
     const request = async message => {
       const response = await transport({...message, url: identity.url, scope});
       if (!response?.success) throw new Error(response?.error || 'AIO Life 扩展后台未响应');
@@ -59,8 +59,12 @@
       }});
     }
     async function refresh() {
+      const version = ++refreshVersion;
       try {
-        const settings = await request({type: 'DOUBAN_AUTO_PAGE_GET'}); enabled = settings.enabled; scope = settings.scope;
+        const settings = await request({type: 'DOUBAN_AUTO_PAGE_GET'});
+        if (version !== refreshVersion) return;
+        enabled = settings.enabled;
+        scope = settings.scope;
         if (!enabled) { detector?.stop(); detector = null; return; }
         install();
         if (settings.removeIntent) { intentReady = Promise.resolve(); detector.resumeRemoval(settings.removeIntent.eventId, settings.removeIntent.expiresAt); }
@@ -68,8 +72,16 @@
       } catch (error) { show(error.message); }
     }
     function receive(message) {
-      if (message.type === 'DOUBAN_AUTO_TOGGLE') { enabled = Boolean(message.enabled); if (enabled) refresh(); else { detector?.stop(); detector = null; notice?.remove(); } }
-      if (message.type === 'DOUBAN_AUTO_RESULT' && root.AioDoubanNative.movieIdentity(message.url)?.id === identity.id) render(message);
+      if (message.type === 'DOUBAN_AUTO_ACCOUNT_CHANGED') {
+        enabled = false;
+        detector?.stop();
+        detector = null;
+        notice?.remove();
+        intentReady = Promise.resolve();
+        void refresh();
+      }
+      if (message.type === 'DOUBAN_AUTO_TOGGLE') { enabled = Boolean(message.enabled); if (enabled) refresh(); else { refreshVersion++; detector?.stop(); detector = null; notice?.remove(); } }
+      if (message.type === 'DOUBAN_AUTO_RESULT' && message.scope === scope && root.AioDoubanNative.movieIdentity(message.url)?.id === identity.id) render(message);
     }
     refresh();
     return {refresh, receive, stop: () => { enabled = false; detector?.stop(); notice?.remove(); if (timer) clearTimeout(timer); }};

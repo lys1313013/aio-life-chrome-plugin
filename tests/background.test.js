@@ -1,5 +1,6 @@
 const test=require('node:test');const assert=require('node:assert/strict');const vm=require('node:vm');const fs=require('node:fs');const path=require('node:path');const {webcrypto}=require('node:crypto');
 const root=path.resolve(__dirname,'..');
+const coverId='11111111-1111-4111-8111-111111111111';
 function worker(fetchImpl, initialStorage = {}){
  const listeners=[],storage={authToken:'TEST-ONLY-NOT-A-REAL-TOKEN',apiBaseUrl:'https://api.test.invalid/api',...initialStorage};
  const ctx=vm.createContext({URL,TextEncoder,TextDecoder,crypto:webcrypto,AbortSignal,Blob,FormData,setTimeout,clearTimeout,fetch:fetchImpl,console,chrome:{permissions:{contains:async()=>true},tabs:{query:async()=>[]},runtime:{id:'test-id',getURL:p=>'chrome-extension://test-id/'+p,onMessage:{addListener:fn=>listeners.push(fn)}},storage:{local:{setAccessLevel:async()=>{},get:async()=>storage,set:async update=>Object.assign(storage,update),remove:async keys=>{for(const key of keys)delete storage[key];}}}}});
@@ -52,6 +53,19 @@ test('JD images prefer the matching rendered product tab and report inaccessible
  const failure=await w.send({type:'CAPTURE_JD_IMAGES',sku:'123'});assert.equal(failure.success,false);assert.match(failure.error,/打开商品页/);assert.equal(fetches,0);
 });
 
+for (const [kind,expected] of [
+ ['device','device_cover'], ['wardrobe_item','wardrobe_item_cover'], ['read','read_cover'], ['movie','movie_cover']
+]) test(`${kind} uploads use the matching cover type and return the UUID unchanged`, async () => {
+ const w=worker(async (url, options)=>{
+  if (url.startsWith('data:')) return new Response(new Uint8Array([255,216,255]),{headers:{'content-type':'image/jpeg'}});
+  assert.equal(url,'https://api.test.invalid/api/file/upload');
+  assert.equal(options.body.get('bizType'),expected);
+  return new Response(JSON.stringify({code:0,data:{id:coverId}}));
+ });
+ const result=await w.send({type:'CAPTURE_UPLOAD',dataUrl:'data:image/jpeg;base64,/9j/',bizType:kind});
+ assert.equal(result.success,true);assert.equal(result.data.id,coverId);
+});
+
 test('JD AVIF delivery URLs upload the original JPEG with its actual MIME type',async()=>{
  let uploads=0;
  const w=worker(async(url,options)=>{
@@ -60,10 +74,10 @@ test('JD AVIF delivery URLs upload the original JPEG with its actual MIME type',
    return new Response(new Uint8Array([255,216,255]),{headers:{'content-type':'image/jpeg'}});
   }
   assert.equal(url,'https://api.test.invalid/api/file/upload');assert.equal(options.body.get('file').type,'image/jpeg');assert.equal(options.body.get('file').name,'capture.jpg');uploads++;
-  return new Response(JSON.stringify({code:0,data:{id:'9007199254740993999'}}));
+  return new Response(JSON.stringify({code:0,data:{id:coverId}}));
  });
  const result=await w.send({type:'CAPTURE_UPLOAD',url:'https://img10.360buyimg.com/pcpubliccms/s228x228_jfs/t1/cover.jpg.avif',bizType:'device'});
- assert.equal(result.success,true);assert.equal(result.data.id,'9007199254740993999');assert.equal(uploads,1);
+ assert.equal(result.success,true);assert.equal(result.data.id,coverId);assert.equal(uploads,1);
 });
 
 
@@ -138,21 +152,35 @@ test('saved device updates only edited fields under original string ID and verif
  let current={id:'9007199254740993123',name:'old',remark:'server remark',purchasePrice:'189.04'},puts=0;
  const w=await savedAssetWorker('device',async(url,options)=>{
   assert.equal(url,'https://api.test.invalid/api/device/9007199254740993123');
-  if(options.method==='PUT'){puts++;assert.deepEqual(JSON.parse(options.body),{name:'new',fileId:'9007199254740993999'});Object.assign(current,JSON.parse(options.body));return new Response(JSON.stringify({code:0,data:true}));}
+  if(options.method==='PUT'){puts++;assert.deepEqual(JSON.parse(options.body),{name:'new',fileId:coverId});Object.assign(current,JSON.parse(options.body));return new Response(JSON.stringify({code:0,data:true}));}
   return new Response(JSON.stringify({code:0,data:current}));
  });
- const message={...w.message,base:{name:'old',fileId:''},changes:{name:'new',fileId:'9007199254740993999'}};
+ const message={...w.message,base:{name:'old',fileId:''},changes:{name:'new',fileId:coverId}};
  const result=await w.send(message);assert.equal(result.success,true);assert.equal(result.data.remark,'server remark');assert.equal(result.data.purchasePrice,'189.04');assert.equal(puts,1);
  assert.equal((await w.send(message)).success,true);assert.equal(puts,1,'retry reads already applied fields without another write');
 });
-test('saved wardrobe update preserves season and purchase fields outside the editor',async()=>{
- let current={id:'9007199254740993123',name:'shirt',season:'春,秋',purchasePrice:189.04,purchaseDate:'2026-10-27',categoryId:'9007199254740993555'};
- const w=await savedAssetWorker('wardrobe',async(url,options)=>{
-  assert.match(url,/\/wardrobe\/items\/9007199254740993123$/);
-  if(options.method==='PUT'){const body=JSON.parse(options.body);assert.deepEqual(body.season,['春','秋']);assert.equal(body.purchasePrice,189.04);assert.equal(body.purchaseDate,'2026-10-27');assert.equal(body.categoryId,'9007199254740993555');assert.equal(body.id,undefined);Object.assign(current,body,{season:'春,秋'});return new Response(JSON.stringify({code:0,data:null}));}
+for (const kind of ['device','wardrobe']) test(`saved ${kind} clears the cover with an explicit null`,async()=>{
+ const current={id:'9007199254740993123',name:'item',fileId:coverId};
+ const w=await savedAssetWorker(kind,async(url,options)=>{
+  if(options.method==='PUT'){
+   const body=JSON.parse(options.body);assert.equal(body.fileId,null);Object.assign(current,body);
+   return new Response(JSON.stringify({code:0,data:kind==='device'?true:null}));
+  }
   return new Response(JSON.stringify({code:0,data:current}));
  });
- const result=await w.send({...w.message,base:{name:'shirt'},changes:{name:'updated shirt'}});assert.equal(result.success,true);assert.equal(result.data.name,'updated shirt');
+ const result=await w.send({...w.message,base:{fileId:current.fileId},changes:{fileId:''}});
+ assert.equal(result.success,true);assert.equal(current.fileId,null);
+});
+test('saved wardrobe only submits edits and can clear a category without replaying other fields',async()=>{
+ let current={id:'9007199254740993123',name:'shirt',season:['春','秋'],purchasePrice:189.04,purchaseDate:'2026-10-27',categoryId:'9007199254740993555'};
+ const w=await savedAssetWorker('wardrobe',async(url,options)=>{
+  assert.match(url,/\/wardrobe\/items\/9007199254740993123$/);
+  if(options.method==='PUT'){const body=JSON.parse(options.body);assert.deepEqual(body,{name:'updated shirt',categoryId:null});Object.assign(current,body);return new Response(JSON.stringify({code:0,data:null}));}
+  return new Response(JSON.stringify({code:0,data:current}));
+ });
+ const result=await w.send({...w.message,base:{name:'shirt',categoryId:current.categoryId},changes:{name:'updated shirt',categoryId:''}});
+ assert.equal(result.success,true);assert.equal(result.data.name,'updated shirt');assert.equal(result.data.categoryId,null);
+ assert.deepEqual(result.data.season,['春','秋']);
 });
 test('saved asset rejects stale edits, mismatched server IDs, unsafe fields and account changes',async()=>{
  let gets=0,puts=0;

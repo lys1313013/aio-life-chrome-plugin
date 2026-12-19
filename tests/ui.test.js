@@ -85,6 +85,20 @@ test('version-conflict re-preview preserves other-client edits and sends only lo
   submit(ctx);await until(()=>commits.length===2);assert.equal(commits[1].version,'v2');assert.deepEqual(structuredClone(commits[1].fields),{status:'on_hold'});
  }finally{await ctx.close();}
 });
+test('Douban empty optional text sends null and progress resets to zero',async()=>{
+ let commit;
+ const seed={kind:'douban',scope:'test',warnings:[],draft:{url:'https://book.douban.com/subject/1234567/',metadata:{title:'来源图书',type:1}}};
+ const ctx=setup(seed,async message=>{
+  if(message.path.endsWith('/preview'))return {draft:message.body.metadata,existing:{id:'12',version:'v1',fields:{title:'书名',type:1,totalProgress:100,currentProgress:5,remark:'旧备注'}}};
+  commit=message.body;return {id:'12',operation:'updated',mediaType:'book'};
+ });
+ try{
+  await until(()=>!ctx.document.querySelector('#commit').disabled);
+  change(ctx,'[data-field="remark"]','');change(ctx,'[data-field="currentProgress"]','');
+  submit(ctx);await until(()=>commit);
+  assert.deepEqual(structuredClone(commit.fields),{remark:null,currentProgress:0});
+ }finally{await ctx.close();}
+});
 test('switching Douban subject opens isolated editor, never carries old existingId or notes',async()=>{
  const commits=[];
  const seed={kind:'douban',scope:'test',sourceKey:'book.douban.com:1234567',warnings:[],draft:{url:'https://book.douban.com/subject/1234567/',metadata:{title:'旧图书',type:1}}};
@@ -148,7 +162,7 @@ test('JD product gallery selects and uploads a cover independently of the order 
   if(message.type==='CAPTURE_ASSET_GET')return {id:message.id,name:'测试物品'};
   if(message.path==='/capture/options')return opts;
   if(message.type==='CAPTURE_JD_IMAGES'){await new Promise(resolve=>releaseImages=resolve);return {images:[galleryUrl,'https://evil.invalid/x.jpg']};}
-  if(message.type==='CAPTURE_UPLOAD'){assert.equal(message.url,galleryUrl);assert.equal(message.bizType,'device');return {id:'9007199254740993999'};}
+  if(message.type==='CAPTURE_UPLOAD'){assert.equal(message.url,galleryUrl);assert.equal(message.bizType,'device');return {id:'11111111-1111-4111-8111-111111111111'};}
   commits.push(message.body);return {assets:[{kind:'device',id:'1001'}],operation:'created'};
  });
  ctx.w.chrome.permissions.request=async()=>true;ctx.w.chrome.permissions.contains=async()=>true;
@@ -164,7 +178,7 @@ test('JD product gallery selects and uploads a cover independently of the order 
   ctx.document.querySelector('[aria-label="使用商品图 1"]').click();await until(()=>ctx.document.querySelector('[aria-label="使用商品图 1"]').getAttribute('aria-pressed')==='true');
   assert.equal(ctx.document.querySelector('[aria-label="使用订单图"]').getAttribute('aria-pressed'),'false');
   submit(ctx);await until(()=>commits.length);
-  assert.equal(commits[0].assets[0].fields.fileId,'9007199254740993999');
+  assert.equal(commits[0].assets[0].fields.fileId,'11111111-1111-4111-8111-111111111111');
   assert.equal(commits[0].assets[0].fields.coverUrl,undefined);assert.equal(commits[0].order.items[0].imageUrl,seed.draft.items[0].imageUrl);
   assert.equal(ctx.calls.filter(call=>call.path==='/capture/purchase/preview').length,1);
  }finally{await ctx.close();}

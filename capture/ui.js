@@ -83,7 +83,13 @@ function optionPairs(name) { return (options[name] || []).map(row => [String(row
 function field(target, key, label, {type = 'text', values, required = false, wide = false, disabled = false, min, max, step, onchange, placeholder} = {}) {
   const input = values ? el('select', {disabled, required}, values.map(([value, title]) => el('option', {value}, title))) : el(type === 'textarea' ? 'textarea' : 'input', {type: type === 'textarea' ? undefined : type, required, disabled, min, max, step, placeholder});
   input.value = target[key] == null ? '' : String(target[key]); input.dataset.field = key;
-  input.addEventListener(values ? 'change' : 'input', () => { target[key] = values && typeof values[0]?.[0] === 'number' ? Number(input.value) : type === 'number' ? (input.value === '' ? undefined : Number(input.value)) : input.value; change(); if (onchange) onchange(input.value); });
+  input.addEventListener(values ? 'change' : 'input', () => {
+    const progress = key === 'currentProgress' || key === 'totalProgress';
+    const numeric = type === 'number' || (values && typeof values[0]?.[0] === 'number');
+    target[key] = numeric ? (input.value === '' && !progress ? undefined : Number(input.value)) : input.value;
+    change();
+    if (onchange) onchange(input.value);
+  });
   return el('label', {class: `field${wide ? ' wide' : ''}`}, el('span', {}, label), input);
 }
 function panel(title, ...children) { return el('section', {class: 'panel'}, el('h2', {}, title), ...children); }
@@ -369,8 +375,7 @@ function savedAssetsEditor() {
     const values = (key, optionName, emptyLabel) => {
       const pairs = optionPairs(optionName);
       if (f[key] && !pairs.some(([id]) => id === f[key])) pairs.push([f[key], `当前值（${f[key]}）`]);
-      // The wardrobe update contract cannot clear an existing category with null.
-      return key === 'categoryId' && f[key] ? pairs : [['', emptyLabel], ...pairs];
+      return [['', emptyLabel], ...pairs];
     };
     const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
     if (edit.kind === 'device') grid.append(field(f, 'type', '设备类型', {values: values('type', 'deviceTypes', '未分类')}), field(f, 'status', '设备状态', {values: values('status', 'deviceStatuses', '未设置')}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
@@ -446,7 +451,8 @@ function commitPayload() {
     const existing = state.preview.existing;
     const fields = existing && state.action === 'update' ? dirtyDouban() : pickDouban(state.fields);
     if (!state.fields.title?.trim()) throw new Error('请填写标题');
-    if (state.fields.currentProgress != null && state.fields.totalProgress != null && Number(state.fields.currentProgress) > Number(state.fields.totalProgress)) throw new Error('当前进度不能大于总进度');
+    if (Number(state.fields.totalProgress) > 0 && Number(state.fields.currentProgress) > Number(state.fields.totalProgress)) throw new Error('当前进度不能大于总进度');
+    for (const key of ['remark', 'author', 'director', 'fileId']) if (fields[key] === '') fields[key] = null;
     if (fields.rating !== undefined) fields.rating = fields.rating === '' || fields.rating === null ? null : Number(fields.rating);
     return {url: state.draft.url, action: state.action || 'create', ...(existing ? {existingId: String(existing.id), version: existing.version} : {}), fields};
   }

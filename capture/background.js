@@ -117,7 +117,9 @@ async function captureUpload(data) {
     blob = await (await fetch(data.dataUrl)).blob();
   } else throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片');
   if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(blob.type) || blob.size > 10 * 1024 * 1024) throw new Error('仅支持 10 MB 以内的 PNG、JPEG、WebP、GIF 图片');
-  const form = new FormData(); form.append('file', blob, `capture.${{'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'}[blob.type]}`); form.append('bizType', data.bizType);
+  const form = new FormData(); form.append('file', blob, `capture.${{'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'}[blob.type]}`);
+  // The editor identifies the record. Multipart uploads use the corresponding cover type.
+  form.append('bizType', `${data.bizType}_cover`);
   return AioApi.request('/file/upload', {method: 'POST', body: form, scope: data.scope});
 }
 const ASSET_EDIT_FIELDS = {
@@ -135,21 +137,15 @@ async function captureAsset(message) {
   const changes = message.changes;
   if (!changes || !Object.keys(changes).length || Object.entries(changes).some(([key, value]) => !ASSET_EDIT_FIELDS[kind].includes(key) || typeof value !== 'string')) throw new Error('无效修改字段');
   if ('name' in changes && !changes.name.trim()) throw new Error('请填写物品名称');
-  if ('categoryId' in changes && !/^\d{1,30}$/.test(changes.categoryId)) throw new Error('请选择衣物分类');
+  if (changes.categoryId && !/^\d{1,30}$/.test(changes.categoryId)) throw new Error('请选择衣物分类');
   const text = value => value == null ? '' : String(value);
   for (const key of Object.keys(changes)) {
     if (text(current[key]) !== text(message.base?.[key]) && text(current[key]) !== changes[key]) throw new Error('物品已在其他页面修改，请重新读取后再编辑');
   }
   // A retry after a lost response can already be applied; do not write it again.
   if (Object.entries(changes).every(([key, value]) => text(current[key]) === value)) return current;
-  let body = changes;
-  if (kind === 'wardrobe') {
-    // Wardrobe saves a full form; retain fields outside this editor, especially season.
-    const keys = [...ASSET_EDIT_FIELDS.wardrobe, 'season', 'purchaseDate', 'purchasePrice'];
-    body = Object.fromEntries(keys.filter(key => current[key] != null).map(key => [key, current[key]]));
-    if (typeof body.season === 'string') body.season = body.season.split(',').filter(Boolean);
-    Object.assign(body, changes);
-  }
+  // Only edited fields belong in a partial update. Clearing an optional control sends null.
+  const body = Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, value === '' ? null : value]));
   const updated = await AioApi.request(path, {method: 'PUT', body, scope});
   if (kind === 'device' && updated !== true) throw new Error('设备未更新，请核实是否已删除或无权访问');
   const saved = await AioApi.request(path, {scope});

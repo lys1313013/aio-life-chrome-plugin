@@ -12,11 +12,33 @@ document.addEventListener('DOMContentLoaded', async () => {
   const disconnectButton = document.getElementById('disconnect-account');
   let connection;
   let tab;
-  let validVideo = false;
-  let syncing = false;
+  const videoState = document.getElementById('video-state');
+  const videoNotice = document.getElementById('video-notice');
+  const reloadButton = document.getElementById('reload-extension');
+  const removeButton = document.getElementById('remove-video');
+  const retryButton = document.getElementById('retry-video');
+  const confirmation = document.getElementById('remove-confirmation');
+  const cancelButton = document.getElementById('cancel-remove');
+  const confirmButton = document.getElementById('confirm-remove');
+  let bvid;
+  let videoRecord;
+  let videoPhase;
   const apiInput = document.getElementById('api-base');
   const captureButton = document.getElementById('capture-page');
-  async function call(message) { const result = await chrome.runtime.sendMessage(message); if (!result?.success) throw new Error(result?.error || '扩展后台未响应'); return result.data; }
+  class MissingReplyError extends Error {}
+
+  async function send(message) {
+    let result;
+    try {
+      result = await chrome.runtime.sendMessage(message);
+    } catch (error) {
+      throw new MissingReplyError('扩展后台未响应', {cause: error});
+    }
+    if (!result) throw new MissingReplyError('扩展后台未响应');
+    if (!result.success) throw new Error(result.error || '操作失败，请重试');
+    return result;
+  }
+  async function call(message) { return (await send(message)).data; }
 
   function setStatus(message, state = 'idle') {
     statusEl.textContent = message;
@@ -30,6 +52,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     connectButton.hidden = !config.webLogin || config.configured;
     disconnectButton.hidden = !config.account;
     updateManualFields();
+    if (bvid) {
+      videoRecord = undefined;
+      void loadVideo();
+    }
   }
 
   function updateManualFields() {
@@ -133,14 +159,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       captureButton.textContent = identity.kind === 'douban' ? '加入阅读／观影' : '录入设备／衣柜';
       document.getElementById('platform-badge').textContent = identity.kind === 'douban' ? '豆瓣' : identity.platform === 'jd' ? '京东' : '淘宝';
     }
-    validVideo = Boolean(url && url.protocol === 'https:' && url.hostname === 'www.bilibili.com' && extractBvid(url.pathname));
-    if (validVideo) {
+    bvid = url?.origin === 'https://www.bilibili.com' && extractBvid(url.pathname);
+    if (bvid) {
       document.getElementById('video-label').textContent = '当前视频';
       const title = tab.title?.replace(/_哔哩哔哩_bilibili$/, '').trim() || '哔哩哔哩视频';
       document.getElementById('video-title').textContent = title;
       document.getElementById('video-title').title = title;
-      document.getElementById('video-meta').textContent = `${extractBvid(tab.url)} · 第 ${extractPart(tab.url)} P`;
-      tagItems.forEach(item => item.disabled = false);
+      document.getElementById('video-meta').textContent = `${bvid} · 第 ${extractPart(tab.url)} P`;
+      void loadVideo();
       document.querySelector('.capture-section').hidden = true;
       setStatus(result.configured ? '' : '请先连接 AIO Life');
     } else {
@@ -172,41 +198,134 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (error) { setStatus(error.message || '采集失败，请刷新页面后重试', 'error'); captureButton.disabled = false; }
   });
 
+  function showVideoNotice(message, reload = false) {
+    document.getElementById('video-notice-text').textContent = message;
+    reloadButton.hidden = !reload;
+    videoNotice.hidden = !message;
+  }
+
+  reloadButton.addEventListener('click', () => chrome.runtime.reload());
+
+  function renderVideo(phase, savingItem) {
+    videoPhase = phase;
+    const confirming = phase === 'confirming' || phase === 'removing';
+    const selected = tagItems.find(item => item.dataset.status === videoRecord?.status);
+    const label = videoRecord ? '已添加' + (selected ? ` · ${selected.dataset.tag}` : '') : '未添加';
+    videoState.textContent = {
+      disconnected: '未连接', loading: '查询中…', failed: '查询失败', saving: '添加中…'
+    }[phase] || label;
+    videoState.classList.toggle('is-added', Boolean(videoRecord) && (phase === 'ready' || confirming));
+    retryButton.hidden = phase !== 'failed';
+    removeButton.hidden = phase !== 'ready' || !videoRecord;
+    confirmation.hidden = !confirming;
+    document.querySelector('.tag-list').hidden = confirming;
+    cancelButton.disabled = confirmButton.disabled = phase === 'removing';
+    confirmButton.textContent = phase === 'removing' ? '移除中…' : '确认移除';
+    for (const item of tagItems) {
+      item.disabled = phase !== 'ready' || videoRecord !== null;
+      item.classList.toggle('is-selected', item === selected);
+      item.setAttribute('aria-pressed', String(item === selected));
+      item.classList.toggle('is-loading', item === savingItem);
+      if (item === savingItem) item.setAttribute('aria-busy', 'true');
+      else item.removeAttribute('aria-busy');
+    }
+  }
+
+  async function loadVideo() {
+    const config = connection;
+    showVideoNotice('');
+    if (!config.configured) return renderVideo('disconnected');
+    renderVideo('loading');
+    try {
+      const {data: record, canRemoveVideo} = await send({type: 'GET_PROGRESS', bvid, scope: config.scope});
+      if (connection !== config) return;
+      if (record !== null && (typeof record?.id !== 'string' || !/^\d{1,19}$/.test(record.id))) {
+        throw new Error('视频记录无效');
+      }
+      videoRecord = record;
+      // 解压加载时，弹窗源码可能比正在运行的扩展后台更新。
+      if (record && canRemoveVideo !== true) {
+        renderVideo('outdated');
+        showVideoNotice('当前插件后台不支持移除。请先保存未提交的录入内容，重新加载插件后再打开弹窗。', true);
+        return;
+      }
+      renderVideo('ready');
+    } catch (error) {
+      if (connection !== config) return;
+      renderVideo('failed');
+      setStatus(error.message, 'error');
+    }
+  }
+
+  retryButton.addEventListener('click', () => {
+    setStatus('');
+    void loadVideo();
+  });
+  removeButton.addEventListener('click', () => {
+    if (videoPhase !== 'ready' || !videoRecord) return;
+    showVideoNotice('');
+    setStatus('');
+    renderVideo('confirming');
+    cancelButton.focus();
+  });
+  cancelButton.addEventListener('click', () => {
+    renderVideo('ready');
+    removeButton.focus();
+  });
+  confirmButton.addEventListener('click', async () => {
+    if (videoPhase !== 'confirming') return;
+    const config = connection;
+    renderVideo('removing');
+    try {
+      await call({type: 'REMOVE_VIDEO', bvid, id: videoRecord.id, scope: config.scope});
+      if (connection !== config) return;
+      videoRecord = null;
+      renderVideo('ready');
+      setStatus('已移除视频记录', 'success');
+      tagItems[0].focus();
+    } catch (error) {
+      if (connection !== config) return;
+      // 消息可能在服务端完成删除后才丢失。只查结果，不重发删除。
+      const originalId = videoRecord.id;
+      await loadVideo();
+      if (connection !== config || videoPhase !== 'ready') return;
+      if (!videoRecord) {
+        setStatus('视频记录已不存在', 'success');
+      } else if (videoRecord.id !== originalId) {
+        showVideoNotice('视频记录已变化，请重新确认。');
+      } else if (error.message === '浏览器插件没有此接口权限') {
+        showVideoNotice('移除失败，当前服务尚未开放插件删除视频的权限。请更新后端。');
+      } else if (error instanceof MissingReplyError) {
+        showVideoNotice('插件后台未响应，视频仍在列表中。请保存未提交的录入内容后重新加载插件。', true);
+      } else {
+        showVideoNotice(error.message || '移除失败，请重试');
+      }
+    }
+  });
+
   tagItems.forEach(item => {
     item.addEventListener('click', async () => {
-      if (!validVideo || syncing) return;
-      syncing = true;
-      tagItems.forEach(button => button.disabled = true);
-      item.classList.add('is-loading');
-      item.setAttribute('aria-busy', 'true');
+      if (videoPhase !== 'ready' || videoRecord !== null) return;
+      const config = connection;
       const tag = item.dataset.tag;
-      setStatus(`正在同步「${tag}」…`, 'loading');
+      renderVideo('saving', item);
+      setStatus('');
       try {
-        const response = await chrome.runtime.sendMessage({
-          type: 'SYNC_TAG',
-          data: { bvid: extractBvid(tab.url), tag, p: extractPart(tab.url), timestamp: Date.now() }
-        });
-        if (!response?.success || (response.data?.code != null && response.data.code !== 0)) {
-          throw new Error(response?.error || response?.data?.message || '同步失败，请重试');
-        }
-        item.classList.add('is-selected');
+        await call({type: 'SYNC_TAG', data: {bvid, tag, p: extractPart(tab.url), scope: config.scope}});
+        if (connection !== config) return;
         setStatus(`已同步为「${tag}」`, 'success');
-        setTimeout(() => window.close(), 1000);
       } catch (error) {
-        setStatus(error.message || '同步失败，请重试', 'error');
-        syncing = false;
-        tagItems.forEach(button => button.disabled = false);
-      } finally {
-        item.classList.remove('is-loading');
-        item.removeAttribute('aria-busy');
+        if (connection !== config) return;
+        setStatus(error.message, 'error');
       }
+      // 新增不返回 ID，失败也可能是其他端已经添加，按 BV 号确认最终状态。
+      await loadVideo();
     });
   });
 });
 
-function extractBvid(url) {
-  const match = url.match(/\/video\/(BV[a-zA-Z0-9]+)/);
-  return match ? match[1] : null;
+function extractBvid(pathname) {
+  return pathname.match(/^\/video\/(BV[a-zA-Z0-9]{10})(?:\/|$)/)?.[1];
 }
 
 function extractPart(url) {

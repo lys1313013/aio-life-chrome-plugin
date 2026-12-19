@@ -54,7 +54,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'GET_PROGRESS') {
-    getProgress(message.bvid)
+    getProgress(message.bvid, {scope: message.scope})
+      .then(result => sendResponse({ success: true, data: result, canRemoveVideo: true }))
+      .catch(err => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === 'REMOVE_VIDEO') {
+    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) {
+      sendResponse({success: false, error: '仅插件弹窗可移除视频'});
+      return;
+    }
+    removeVideo(message)
       .then(result => sendResponse({ success: true, data: result }))
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true;
@@ -66,6 +77,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
  */
 async function syncTag(data) {
   const {scope} = await AioConfig.read();
+  if (data.scope && data.scope !== scope) throw new Error('连接已变化，请重新打开插件');
   const status = videoTagStatuses.get(data.tag);
   if (!status) throw new Error('不支持的视频标记');
 
@@ -114,7 +126,7 @@ async function syncProgress(data) {
   try {
     // 未配置授权或视频不在用户的记录中时，静默跳过，避免自动创建未标记的视频。
     const config = await AioConfig.read();
-    if (!config.authToken || !await getProgress(data.bvid, config)) {
+    if (!config.authToken || !await getProgress(data.bvid, {config})) {
       return { code: 0, skipped: true };
     }
 
@@ -151,18 +163,32 @@ function calculateWatchedDuration(pages, currentEpisode, currentTime = 0) {
  * 按 BV 号精确查询当前用户已标记的视频，只发起一次读取请求。
  * 直接读取服务端记录，避免仅凭本地标记缓存漏掉其他设备添加的视频。
  */
-async function getProgress(bvid, config) {
+async function getProgress(bvid, {config, scope} = {}) {
   config = config || await AioConfig.read();
+  if (scope && (!config.authToken || scope !== config.scope)) throw new Error('连接已变化，请重新打开插件');
   if (!config.authToken) return null;
   if (typeof bvid !== 'string' || !/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new Error('BV 号格式错误');
 
   const result = await AioApi.request(`/b-video/by-bvid?bvid=${encodeURIComponent(bvid)}`, {
-    scope: config.scope, transport: videoTransport, fullResponse: true, errorMessage: '查询视频标记失败'
+    scope: config.scope, transport: scope ? undefined : videoTransport,
+    fullResponse: true, errorMessage: '查询视频标记失败'
   });
   if (result.data === null) return null;
   if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data)
       || result.data.bvid !== bvid) throw new Error(result.message || '查询视频标记失败');
   return result.data;
+}
+
+async function removeVideo({bvid, id, scope}) {
+  if (!scope || typeof id !== 'string' || !/^\d{1,19}$/.test(id)) throw new Error('视频记录无效');
+  // 确认期间其他端可能已改绑 BV 号或移除后重新添加。
+  const current = await getProgress(bvid, {scope});
+  if (current?.id !== id) throw new Error('视频记录已变化，请重新确认');
+  const removed = await AioApi.request(`/b-video/${id}`, {
+    method: 'DELETE', scope, errorMessage: '移除视频失败'
+  });
+  if (removed !== true) throw new Error('未能确认移除结果');
+  return true;
 }
 
 })();

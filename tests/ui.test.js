@@ -6,8 +6,8 @@ async function until(predicate){for(let i=0;i<200;i++){if(predicate())return;awa
 function setup(seed, handle, url = `https://extension.test/capture.html?transfer=${id}`, purchasePreview = message => ({draft:message.body,existingAssets:[],warnings:[]}), configOverrides = {}) {
  const html=fs.readFileSync(path.join(root,'capture.html'),'utf8');const dom=new JSDOM(html,{url,runScripts:'outside-only'});const w=dom.window;
  const store={}, calls=[];let transfer=structuredClone(seed);w.structuredClone=structuredClone;w.TextEncoder=TextEncoder;Object.defineProperty(w.crypto,'subtle',{value:require('node:crypto').webcrypto.subtle});
- w.chrome={runtime:{sendMessage:async message=>{calls.push(structuredClone(message));if(message.type==='CAPTURE_CONFIG_GET')return {success:true,data:{scope:'test',configured:true,handoffProtocol:HANDOFF_PROTOCOL,...configOverrides}};try{if(message.path==='/capture/purchase/preview')return {success:true,data:await purchasePreview(message)};if(message.type==='CAPTURE_TAKE'){if(!transfer)throw new Error('采集页面已失效');const data=transfer;transfer=null;return {success:true,data};}return {success:true,data:await handle(message,calls)}}catch(e){return {success:false,error:e.message};}}},storage:{local:{get:async()=>{throw new Error('Editor must not read local storage');},set:async()=>{throw new Error('Editor must not write local storage');},remove:async()=>{throw new Error('Editor must not use local storage');}}},permissions:{request:async()=>false,contains:async()=>false}};
- w.eval(fs.readFileSync(path.join(root,'capture/core.js'),'utf8'));w.eval(fs.readFileSync(path.join(root,'capture/ui.js'),'utf8'));
+ w.chrome={runtime:{sendMessage:async message=>{calls.push(structuredClone(message));if(message.type==='CAPTURE_CONFIG_GET')return {success:true,data:{base:'https://aiolife.top/api',scope:'test',configured:true,handoffProtocol:HANDOFF_PROTOCOL,...configOverrides}};try{if(message.path==='/capture/purchase/preview')return {success:true,data:await purchasePreview(message)};if(message.type==='CAPTURE_TAKE'){if(!transfer)throw new Error('采集页面已失效');const data=transfer;transfer=null;return {success:true,data};}return {success:true,data:await handle(message,calls)}}catch(e){return {success:false,error:e.message};}}},storage:{local:{get:async()=>{throw new Error('Editor must not read local storage');},set:async()=>{throw new Error('Editor must not write local storage');},remove:async()=>{throw new Error('Editor must not use local storage');}}},permissions:{request:async()=>false,contains:async()=>false}};
+ for(const script of ['core','jd-images','ui'])w.eval(fs.readFileSync(path.join(root,'capture',script+'.js'),'utf8'));
  return {w,store,calls,close:async()=>{await until(()=>w.document.querySelector('form').getAttribute('aria-busy')!=='true');dom.window.close();},document:w.document};
 }
 function change(ctx, selector, value){const input=ctx.document.querySelector(selector);assert(input,selector);input.value=value;input.dispatchEvent(new ctx.w.Event(input.tagName==='SELECT'?'change':'input',{bubbles:true}));}
@@ -31,6 +31,7 @@ test('purchase saves only original assets; timeout requires manual same-key retr
   submit(ctx);await until(()=>!ctx.document.querySelector('#result').hidden && ctx.document.querySelector('#commit').disabled);
   assert.equal(commits[0].idempotencyKey,commits[1].idempotencyKey);assert.equal(ctx.document.querySelector('#result').hidden,false);
   assert.equal(ctx.document.querySelector('#commit').disabled,true);submit(ctx);await new Promise(r=>setTimeout(r,10));assert.equal(commits.length,2);assert.match(ctx.document.querySelector('#result').textContent,/设备.*9007199254740993888/);assert(!ctx.document.body.textContent.includes('采购记录'));
+  assert.equal(ctx.document.querySelector('#result a').href,'https://aiolife.top/#/my-hub/device?id=9007199254740993888');
  }finally{await ctx.close();}
 });
 test('Douban existing record preserves progress, notes and personal rating; markup title rendered as text',async()=>{
@@ -123,11 +124,36 @@ test('purchase requires at least one selected item; each chosen unit creates one
  try{
   await until(()=>ctx.document.querySelector('[data-field="shopName"]'));
   assert.equal(ctx.document.querySelector('[data-field="sourceItemId"]'),null);assert.equal(ctx.document.querySelector('[data-field="mode"]'),null);
+  assert.equal(ctx.document.querySelector('[data-field="sku"], [data-field="productLink"]'),null);
+  assert(!ctx.document.querySelector('#editor').textContent.includes('商品 ID'));
   await until(()=>!ctx.document.querySelector('#commit').disabled);
+  assert.equal(ctx.calls.find(call=>call.path==='/capture/purchase/preview').body.items[0].sku,purchase.draft.items[0].sku);
   submit(ctx);await until(()=>ctx.document.querySelector('#messages').textContent.includes('至少选择一件'));assert.equal(commits.length,0);
   change(ctx,'[data-field="choice"]','device');
   const second=ctx.document.querySelectorAll('[data-field="choice"]')[1];second.value='wardrobe';second.dispatchEvent(new ctx.w.Event('change'));
   submit(ctx);await until(()=>commits.length);assert.equal(commits[0].assets.length,2);assert.equal(commits[0].assets[0].kind,'device');assert.equal(commits[0].assets[1].kind,'wardrobe');assert.equal(commits[0].assets[1].unitIndex,2);
+  assert.equal(commits[0].order.items[0].sku,purchase.draft.items[0].sku);
+ }finally{await ctx.close();}
+});
+test('missing product identifiers can be supplied by a product link without submitting the URL',async()=>{
+ const seed=structuredClone(purchase);delete seed.draft.items[0].sku;
+ let commit;
+ const ctx=setup(seed,async message=>{
+  if(message.path==='/capture/options')return opts;
+  if(message.type==='CAPTURE_ASSET_GET')return {id:message.id,name:'测试物品'};
+  commit=message.body;return {operation:'created',assets:[{kind:'device',id:'1001',sourceItemId:'line-1',unitIndex:1}]};
+ });
+ try{
+  await until(()=>ctx.document.querySelector('[data-field="productLink"]')&&!ctx.document.querySelector('#commit').disabled);
+  assert.equal(ctx.document.querySelector('[data-field="sku"]'),null);
+  change(ctx,'[data-field="choice"]','device');
+  change(ctx,'[data-field="productLink"]','https://item.taobao.com/item.htm?id=123');
+  submit(ctx);assert.equal(commit,undefined);assert.match(ctx.document.querySelector('#messages').textContent,/京东商品详情页链接/);
+  change(ctx,'[data-field="productLink"]','https://item.jd.com/9007199254740993123.html?tracking=example');
+  submit(ctx);await until(()=>commit);
+  assert.equal(commit.order.items[0].sku,'9007199254740993123');
+  assert.equal(commit.order.items[0].productLink,undefined);
+  assert(!JSON.stringify(commit).includes('tracking=example'));
  }finally{await ctx.close();}
 });
 test('expired uncertain purchase request is not sent again automatically or manually',async()=>{
@@ -155,8 +181,8 @@ test('purchase requires order ID before saving and keeps large IDs as strings',a
  }finally{await ctx.close();}
 });
 
-test('JD product gallery selects and uploads a cover independently of the order image',async()=>{
- const seed=structuredClone(purchase);seed.draft.items[0].sku='9007199254740993123';seed.draft.items[0].imageUrl='https://img10.360buyimg.com/n1/jfs/order.jpg';
+test('JD gallery previews without changes and saves only the final cover',async()=>{
+ const seed=structuredClone(purchase);seed.draft.items[0].sku='9007199254740993123';seed.draft.items[0].imageUrl='https://img10.360buyimg.com/n5/s54x54_jfs/order.jpg';
  const galleryUrl='https://img10.360buyimg.com/n1/jfs/product.jpg';let releaseImages;const commits=[];
  const ctx=setup(seed,async message=>{
   if(message.type==='CAPTURE_ASSET_GET')return {id:message.id,name:'测试物品'};
@@ -165,7 +191,8 @@ test('JD product gallery selects and uploads a cover independently of the order 
   if(message.type==='CAPTURE_UPLOAD'){assert.equal(message.url,galleryUrl);assert.equal(message.bizType,'device');return {id:'11111111-1111-4111-8111-111111111111'};}
   commits.push(message.body);return {assets:[{kind:'device',id:'1001'}],operation:'created'};
  });
- ctx.w.chrome.permissions.request=async()=>true;ctx.w.chrome.permissions.contains=async()=>true;
+ const origins=[];
+ ctx.w.chrome.permissions.request=async permission=>{origins.push(...permission.origins);return true;};ctx.w.chrome.permissions.contains=async()=>true;
  const button=text=>[...ctx.document.querySelectorAll('button')].find(node=>node.textContent===text);
  try{
   await until(()=>ctx.document.querySelector('[data-field="choice"]'));change(ctx,'[data-field="choice"]','device');
@@ -173,11 +200,38 @@ test('JD product gallery selects and uploads a cover independently of the order 
   assert.equal(button('选择商品封面'),undefined);assert.equal(button('使用订单图片'),undefined);
   assert.equal(ctx.document.querySelector('.cover-gallery button').getAttribute('aria-label'),'使用订单图');
   assert.equal(ctx.document.querySelector('#commit').disabled,false);assert.match(ctx.document.querySelector('.image-control').textContent,/正在读取/);
-  releaseImages();await until(()=>ctx.document.querySelectorAll('.cover-gallery button').length===2);
-  assert.equal(ctx.document.querySelectorAll('.cover-gallery button').length,2);
+  releaseImages();await until(()=>ctx.document.querySelectorAll('.cover-gallery button[data-url]').length===2);
+  assert.equal(ctx.document.querySelectorAll('.cover-zoom').length,2);
+  ctx.document.querySelector('[aria-label="使用订单图"]').click();
+  assert.equal(ctx.document.querySelector('[aria-label="使用订单图"]').getAttribute('aria-pressed'),'true');
   ctx.document.querySelector('[aria-label="使用商品图 1"]').click();await until(()=>ctx.document.querySelector('[aria-label="使用商品图 1"]').getAttribute('aria-pressed')==='true');
   assert.equal(ctx.document.querySelector('[aria-label="使用订单图"]').getAttribute('aria-pressed'),'false');
+  // jsdom does not implement native dialog opening and closing.
+  ctx.w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  ctx.w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new ctx.w.Event('close'));};
+  ctx.document.querySelector('[aria-label="查看大图（商品图 1）"]').click();
+  const viewer=ctx.document.querySelector('dialog[open]');
+  assert.equal(viewer.querySelector('img').src,galleryUrl);
+  viewer.dispatchEvent(new ctx.w.KeyboardEvent('keydown',{key:'ArrowLeft'}));
+  assert.equal(viewer.querySelector('img').src,'https://img10.360buyimg.com/n1/jfs/order.jpg');
+  viewer.querySelector('img').dispatchEvent(new ctx.w.Event('error'));
+  assert.equal(viewer.querySelector('img').src,seed.draft.items[0].imageUrl);
+  viewer.querySelector('[aria-label="下一张"]').click();
+  assert.equal(viewer.querySelector('img').src,galleryUrl);
+  viewer.querySelector('img').click();
+  assert.equal(viewer.open,true);
+  viewer.querySelector('.cover-stage').click();
+  assert.equal(ctx.document.querySelector('dialog'),null);
+  ctx.document.querySelector('[aria-label="查看大图（订单图）"]').click();
+  ctx.document.querySelector('dialog').click();
+  assert.equal(ctx.document.querySelector('dialog'),null);
+  assert.deepEqual(origins,[]);
+  assert(!ctx.document.querySelector('.image-control').textContent.includes('上传'));
+  assert.equal(ctx.calls.filter(call=>call.type==='CAPTURE_UPLOAD').length,0);
+  assert.equal(ctx.document.querySelector('[aria-label="使用商品图 1"]').getAttribute('aria-pressed'),'true');
   submit(ctx);await until(()=>commits.length);
+  assert.deepEqual(origins,['https://img10.360buyimg.com/*']);
+  assert.equal(ctx.calls.filter(call=>call.type==='CAPTURE_UPLOAD').length,1);
   assert.equal(commits[0].assets[0].fields.fileId,'11111111-1111-4111-8111-111111111111');
   assert.equal(commits[0].assets[0].fields.coverUrl,undefined);assert.equal(commits[0].order.items[0].imageUrl,seed.draft.items[0].imageUrl);
   assert.equal(ctx.calls.filter(call=>call.path==='/capture/purchase/preview').length,1);
@@ -185,7 +239,7 @@ test('JD product gallery selects and uploads a cover independently of the order 
 });
 
 test('JD image permission denial and read failure allow retry and saving without a cover',async()=>{
- const seed=structuredClone(purchase);seed.draft.items[0].sku='123456';let attempts=0;
+ const seed=structuredClone(purchase);seed.draft.items[0].sku='123456';seed.draft.items[0].imageUrl='https://img10.360buyimg.com/order.jpg';let attempts=0;
  const ctx=setup(seed,async message=>{
   if(message.type==='CAPTURE_ASSET_GET')return {id:message.id,name:'测试物品'};
   if(message.path==='/capture/options')return opts;
@@ -200,10 +254,64 @@ test('JD image permission denial and read failure allow retry and saving without
   assert.equal(attempts,0);assert.equal(ctx.document.querySelector('#commit').disabled,false);
   ctx.w.chrome.permissions.request=async()=>true;button('允许读取商品图片').click();await until(()=>ctx.document.querySelector('.image-control').textContent.includes('未读取到'));
   assert.equal(attempts,1);assert.equal(button('重试读取商品图片').disabled,false);
+  ctx.document.querySelector('[aria-label="使用订单图"]').click();
   button('无图保存').click();submit(ctx);await until(()=>!ctx.document.querySelector('#result').hidden);
+  assert(!ctx.calls.some(call=>call.type==='CAPTURE_UPLOAD'));
  }finally{await ctx.close();}
 });
 
+
+test('a local cover waits for validation and reuses its file ID on save retry',async()=>{
+ const commits=[];
+ const ctx=setup(purchase,async message=>{
+  if(message.path==='/capture/options')return opts;
+  if(message.type==='CAPTURE_UPLOAD')return {id:'local-cover'};
+  if(message.type==='CAPTURE_ASSET_GET')return {id:message.id,name:'测试物品',fileId:'local-cover'};
+  commits.push(message.body);
+  if(commits.length===1)throw new Error('模拟网络超时');
+  return {assets:[{kind:'wardrobe',id:'1001',sourceItemId:'line-1',unitIndex:1}],operation:'created'};
+ });
+ try{
+  await until(()=>ctx.document.querySelector('[data-field="choice"]')&&!ctx.document.querySelector('#commit').disabled);
+  change(ctx,'[data-field="choice"]','wardrobe');
+  const local=ctx.document.querySelector('[aria-label="选择本地图片"]');
+  Object.defineProperty(local,'files',{value:[new ctx.w.File(['test'],'cover.png',{type:'image/png'})]});
+  local.dispatchEvent(new ctx.w.Event('change'));
+  assert.match(ctx.document.querySelector('.image-control').textContent,/cover.png/);
+  change(ctx,'[data-field="paidAmount"]','1');submit(ctx);
+  assert.match(ctx.document.querySelector('#messages').textContent,/合计/);
+  assert(!ctx.calls.some(call=>call.type==='CAPTURE_UPLOAD'));
+  change(ctx,'[data-field="paidAmount"]','10.01');submit(ctx);submit(ctx);
+  await until(()=>ctx.document.querySelector('#messages').textContent.includes('模拟网络超时'));
+  submit(ctx);await until(()=>commits.length===2);
+  const uploads=ctx.calls.filter(call=>call.type==='CAPTURE_UPLOAD');
+  assert.equal(uploads.length,1);assert.equal(uploads[0].bizType,'wardrobe_item');
+  assert.match(uploads[0].dataUrl,/^data:image\/png;base64,/);
+  assert.equal(commits[0].assets[0].fields.fileId,'local-cover');
+  assert.deepEqual(commits[0],commits[1]);
+ }finally{await ctx.close();}
+});
+
+test('Douban cover selection survives re-preview and only uploads on save',async()=>{
+ const url='https://img1.doubanio.com/cover.jpg';
+ const seed={kind:'douban',scope:'test',warnings:[],draft:{url:'https://book.douban.com/subject/1234567/',metadata:{title:'测试书籍',type:1,coverImgUrl:url}}};
+ let commit;
+ const ctx=setup(seed,async message=>{
+  if(message.path==='/capture/douban/preview')return {draft:{...message.body.metadata,mediaType:'book'},warnings:[]};
+  if(message.type==='CAPTURE_UPLOAD')return {id:'book-cover'};
+  commit=message.body;return {id:'123',operation:'created',mediaType:'book'};
+ });
+ ctx.w.chrome.permissions.request=async()=>true;
+ try{
+  await until(()=>!ctx.document.querySelector('#commit').disabled);
+  ctx.document.querySelector('.image-buttons button').click();
+  ctx.document.querySelector('#preview').click();await until(()=>!ctx.document.querySelector('#commit').disabled);
+  assert(!ctx.calls.some(call=>call.type==='CAPTURE_UPLOAD'));
+  submit(ctx);await until(()=>commit);
+  assert.equal(ctx.calls.find(call=>call.type==='CAPTURE_UPLOAD').bizType,'read');
+  assert.equal(commit.fields.fileId,'book-cover');
+ }finally{await ctx.close();}
+});
 
 test('same SKU automatically shares one gallery request across units and rerenders',async()=>{
  const seed=structuredClone(purchase);seed.draft.items[0].sku='123456';seed.draft.items[0].imageUrl='https://img10.360buyimg.com/order.jpg';
@@ -243,8 +351,10 @@ test('saved purchase automatically edits current asset fields and cover using up
   await until(()=>!ctx.document.querySelector('#edit-saved').hidden);
   await until(()=>ctx.document.querySelector('[data-field="name"]')?.value==='current server name'&&!ctx.document.querySelector('#editor').inert);
   assert.equal(ctx.document.querySelector('[data-field="choice"]'),null);assert.equal(ctx.document.querySelector('[data-field="paidAmount"]'),null);assert.equal(ctx.document.querySelector('#commit').disabled,true);
+  ctx.document.querySelector('[aria-label="使用订单图"]').click();
+  assert.equal(ctx.document.querySelector('#commit').disabled,false);
+  assert(!ctx.calls.some(call=>call.type==='CAPTURE_UPLOAD'));
   change(ctx,'[data-field="name"]','edited name');change(ctx,'[data-field="status"]','4');
-  ctx.document.querySelector('[aria-label="使用订单图"]').click();await until(()=>ctx.document.querySelector('[aria-label="使用订单图"]').getAttribute('aria-pressed')==='true');
   await until(()=>!ctx.document.querySelector('#commit').disabled);
   assert.equal(ctx.document.querySelector('#commit').textContent,'保存修改');submit(ctx);submit(ctx);
   await until(()=>ctx.document.querySelector('#messages').textContent.includes('已更新 1 件'));assert.equal(writes,1);assert.equal(new URLSearchParams(ctx.w.location.hash.slice(1)).get('asset'),'device:9007199254740993123');assert.deepEqual(ctx.store,{});
@@ -316,6 +426,7 @@ test('refreshing a saved asset reads current server data and discards unsaved fi
   try{
    await until(()=>reopened.document.querySelector('[data-field="name"]')?.value==='changed on server');
    assert.equal(reads,2);assert.equal(reopened.document.querySelector('#result').hidden,true);
+   assert.equal(reopened.document.querySelector('#editor a.asset-link').href,'https://aiolife.top/#/my-hub/device?id=9007199254740993123');
    assert.equal(reopened.document.querySelector('#discard'),null);
    assert.equal(reopened.calls.some(c=>c.type==='CAPTURE_TAKE'),false);
    assert(!reopened.w.location.href.includes('unsaved'));
@@ -384,6 +495,12 @@ test('recapturing an order discovers server assets and edits their current data 
   await until(()=>ctx.document.querySelector('[data-field="name"]')?.value==='server edited name'&&!ctx.document.querySelector('#editor').inert);
   assert.equal(ctx.document.querySelector('#remaining-assets').hidden,false);
   assert.match(ctx.document.querySelector('#result').textContent,/未重复创建/);
+  const link=ctx.document.querySelector('#result a');
+  assert.equal(link.textContent,`设备 · ${asset.id}`);
+  assert.equal(link.href,`https://aiolife.top/#/my-hub/device?id=${asset.id}`);
+  assert.equal(link.target,'_blank');
+  assert.equal(link.rel,'noopener noreferrer');
+  assert.equal(ctx.document.querySelector('#editor a.asset-link').href,link.href);
   assert(!ctx.calls.some(c=>c.path?.endsWith('/commit')));assert.deepEqual(ctx.store,{});
  }finally{await ctx.close();}
 });
@@ -394,15 +511,20 @@ test('partially collected order submits only remaining units and preserves the s
   if(message.type==='CAPTURE_ASSET_GET')return {id:message.id,name:'server name'};
   assert.equal(message.path,'/capture/purchase/commit');commit=message.body;
   return {operation:'created',createdCount:1,existingCount:0,assets:[{kind:'wardrobe',id:'9007199254740993124',sourceItemId:'line-1',unitIndex:2}]};
- },undefined,()=>({existingAssets:[asset],warnings:[]}));
+ },undefined,()=>({existingAssets:[asset],warnings:[]}),{base:'http://127.0.0.1:5666/api'});
  try{
   await until(()=>ctx.document.querySelector('[data-field="name"]')&&!ctx.document.querySelector('#editor').inert);
   ctx.document.querySelector('#remaining-assets').click();
   assert.equal(ctx.document.querySelectorAll('[data-field="choice"]').length,1);
+  assert.equal(ctx.document.querySelector('#editor a.asset-link').href,`http://127.0.0.1:5666/#/my-hub/device?id=${asset.id}`);
   change(ctx,'[data-field="choice"]','wardrobe');submit(ctx);
   await until(()=>ctx.document.querySelectorAll('[data-field="name"]').length===2&&!ctx.document.querySelector('#editor').inert);
   assert.equal(commit.assets.length,2);assert.equal(commit.assets[0].existingId,asset.id);assert.equal(commit.assets[1].unitIndex,2);
   assert.deepEqual(new URLSearchParams(ctx.w.location.hash.slice(1)).getAll('asset'),['device:9007199254740993123','wardrobe:9007199254740993124']);
+  assert.deepEqual([...ctx.document.querySelectorAll('#result a')].map(link=>link.href),[
+   'http://127.0.0.1:5666/#/my-hub/device?id=9007199254740993123',
+   'http://127.0.0.1:5666/#/wardrobe?id=9007199254740993124',
+  ]);
  }finally{await ctx.close();}
 });
 

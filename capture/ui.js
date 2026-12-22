@@ -2,8 +2,11 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const C = AioCapture;
-let state, config, busy = false, pendingUploads = 0, options = {};
+let state, config, busy = false, options = {};
 const productImages = new Map();
+// Key selections by the draft or individual asset, never by a DOM node or row index.
+const pendingCovers = new WeakMap();
+const manualProductLinks = new WeakMap();
 const DOUBAN_FIELDS = ['title','author','director','type','totalProgress','currentProgress','status','remark','rating','fileId'];
 let sourcePendingUrl, sourceChangePromise, savedReadError = '';
 function pickDouban(value) { return Object.fromEntries(DOUBAN_FIELDS.filter(key => value[key] !== undefined).map(key => [key, structuredClone(value[key])])); }
@@ -61,21 +64,21 @@ function updateSaveState() {
   const saved = state.kind === 'purchase' && Boolean(state.result);
   const hasExisting = Boolean(state.existingAssets?.length);
   $('remaining-assets').hidden = !saved || !state.draft.items.some(item => Array.from({length: Number(item.quantity) || 0}, (_, i) => i + 1).some(unit => !existingAsset(item, unit)));
-  $('remaining-assets').disabled = busy || pendingUploads > 0;
+  $('remaining-assets').disabled = busy;
   $('edit-saved').hidden = !saved && !hasExisting;
-  $('edit-saved').disabled = busy || pendingUploads > 0;
+  $('edit-saved').disabled = busy;
   $('edit-saved').textContent = !saved && hasExisting ? '查看已保存物品' : editingSaved() ? '重新读取物品' : '重试读取物品';
   if (editingSaved()) {
     $('editor').inert = busy;
-    $('commit').disabled = busy || pendingUploads > 0 || !state.assetEdits.some(edit => Object.keys(assetChanges(edit)).length);
+    $('commit').disabled = busy || !state.assetEdits.some(hasAssetChanges);
     $('commit').textContent = '保存修改';
     $('preview').disabled = true;
     $('save-hint').textContent = '修改已创建的物品；来源订单及物品归属保持不变。';
     return;
   }
   $('editor').inert = busy || saved || Boolean(state.uncertain);
-  $('commit').disabled = busy || pendingUploads > 0 || saved || (state.kind === 'douban' && !valid);
-  $('preview').disabled = busy || pendingUploads > 0 || saved || Boolean(state.uncertain);
+  $('commit').disabled = busy || saved || (state.kind === 'douban' && !valid);
+  $('preview').disabled = busy || saved || Boolean(state.uncertain);
   $('commit').textContent = saved ? '已保存' : state.uncertain ? '核实后按原请求重试' : '确认保存';
   $('save-hint').textContent = state.kind === 'purchase' ? saved ? '物品已保存，读取当前信息后即可继续修改。' : state.uncertain ? '上次提交结果不确定，请先到设备／衣柜核实。只在确认需要重试时使用原请求，超过 24 小时不要重试。' : '' : valid ? '' : '修改后请重新预览。';
 }
@@ -95,6 +98,21 @@ function field(target, key, label, {type = 'text', values, required = false, wid
 function panel(title, ...children) { return el('section', {class: 'panel'}, el('h2', {}, title), ...children); }
 function fields(...children) { return el('div', {class: 'fields'}, ...children); }
 function warningList(values) { $('warnings').hidden = !values.length; $('warnings').replaceChildren(el('ul', {}, values.map(value => el('li', {}, value)))); }
+function assetLink({kind, id}, label) {
+  const device = kind === 'device';
+  const type = device ? '设备' : kind === 'wardrobe' ? '衣物' : '物品';
+  const text = `${label ?? type} · ${id}`;
+  if ((!device && kind !== 'wardrobe') || typeof id !== 'string' || !/^\d{1,30}$/.test(id)) return text;
+  // Use the same Web origin as sign-in. Only the record ID belongs in the hash route.
+  let service;
+  try { service = new URL(config.base); } catch { return text; }
+  if (!['https:', 'http:'].includes(service.protocol)) return text;
+  const path = device ? '/my-hub/device' : '/wardrobe';
+  return el('a', {
+    class: 'asset-link', href: `${service.origin}/#${path}?id=${id}`,
+    target: '_blank', rel: 'noopener noreferrer', title: `在新标签页打开 AIO Life ${type}详情`,
+  }, text);
+}
 function showResult(value) {
   const messages = {created: '已新增', updated: '已更新', existing: '已存在，未重复创建', mixed: '已保存，已有物品未重复创建'};
   const node = $('result'); node.hidden = !value.operation;
@@ -103,62 +121,131 @@ function showResult(value) {
   if (value.warnings?.length) node.append(el('ul', {class: 'small'}, value.warnings.map(warning => el('li', {}, warning))));
   if (state.kind === 'douban') node.append(el('p', {}, `${value.mediaType === 'book' ? '阅读' : '观影'}记录：${value.id}`));
   else {
-    node.append(el('p', {}, `新增 ${value.createdCount ?? (value.operation === 'created' ? value.assets?.length || 0 : 0)} 件，已有 ${value.existingCount ?? (value.operation === 'existing' ? value.assets?.length || 0 : 0)} 件`), el('ul', {}, (value.assets || []).map(asset => el('li', {}, `${asset.kind === 'device' ? '设备' : '衣物'} · ${asset.id}`))));
-
+    const assets = value.assets || [];
+    const created = value.createdCount ?? (value.operation === 'created' ? assets.length : 0);
+    const existing = value.existingCount ?? (value.operation === 'existing' ? assets.length : 0);
+    node.append(el('p', {}, `新增 ${created} 件，已有 ${existing} 件`),
+      el('ul', {}, assets.map(asset => el('li', {}, assetLink(asset)))));
   }
 }
-function imageControl(target, imageUrl, bizType, existing = false, purchase) {
+function previewCover(candidates, index) {
+  const dialog = el('dialog', {class: 'cover-viewer', 'aria-label': '查看大图'});
+  const stage = el('div', {class: 'cover-stage'});
+  const caption = el('span', {'aria-live': 'polite'});
+  const multiple = candidates.length > 1;
+  function show(offset) {
+    index = (index + offset + candidates.length) % candidates.length;
+    const {url, label} = candidates[index];
+    caption.textContent = multiple ? `${label} · ${index + 1} / ${candidates.length}` : label;
+    const image = el('img', {alt: label, referrerPolicy: 'no-referrer'});
+    // Size the element to the actual photo, so letterbox clicks land on the stage.
+    image.addEventListener('load', () => {
+      image.style.width = `min(100%, ${100 * image.naturalWidth / image.naturalHeight}cqh)`;
+    });
+    const large = AioJdImages.normalize(url) || url;
+    image.addEventListener('error', () => {
+      if (stage.firstChild !== image) return;
+      if (image.getAttribute('src') !== url) image.src = url;
+      else stage.textContent = '图片加载失败';
+    });
+    stage.replaceChildren(image);
+    image.src = large;
+  }
+  dialog.append(stage, el('div', {class: 'cover-toolbar'},
+    el('button', {type: 'button', hidden: !multiple, 'aria-label': '上一张', onclick: () => show(-1)}, '‹'),
+    caption,
+    el('button', {type: 'button', hidden: !multiple, 'aria-label': '下一张', onclick: () => show(1)}, '›'),
+    el('button', {type: 'button', autofocus: true, 'aria-label': '关闭大图', onclick: () => dialog.close()}, '×')
+  ));
+  dialog.addEventListener('keydown', event => {
+    if (!multiple || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    show(event.key === 'ArrowLeft' ? -1 : 1);
+  });
+  dialog.addEventListener('click', event => { if (!event.target.closest('button, img, .cover-toolbar span')) dialog.close(); });
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  show(0);
+  dialog.showModal();
+}
+async function attachCovers(jobs) {
+  // Ask for all required hosts together while the save click is still active.
+  const origins = new Set();
+  for (const {cover, bizType} of jobs) {
+    if (cover.url && cover.bizType !== bizType) origins.add(new URL(cover.url).origin + '/*');
+  }
+  if (origins.size && !await chrome.permissions.request({origins: [...origins]})) throw new Error('未允许读取封面图片，请重试或选择本地图片');
+  for (const {cover, bizType, fields} of jobs) {
+    // Keep a completed file ID for retries if a later image or the final write fails.
+    if (cover.bizType !== bizType) {
+      const data = cover.url ? {url: cover.url} : {dataUrl: await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('无法读取本地图片'));
+        reader.readAsDataURL(cover.file);
+      })};
+      const result = await call({type: 'CAPTURE_UPLOAD', ...data, bizType, scope: state.scope});
+      if (!result?.id) throw new Error('封面保存失败，请重试');
+      cover.fileId = String(result.id);
+      cover.bizType = bizType;
+    }
+    fields.fileId = cover.fileId;
+  }
+}
+function queueCover(jobs, owner, fields) {
+  const cover = pendingCovers.get(owner);
+  if (!cover) return;
+  const bizType = owner === state ? (C.identify(state.draft.url).mediaType === 'book' ? 'read' : 'movie')
+    : owner.choice === 'device' ? 'device' : 'wardrobe_item';
+  jobs.push({owner, cover, bizType, fields});
+}
+function confirmCover(owner) {
+  const cover = pendingCovers.get(owner);
+  if (!cover) return;
+  owner.fields.fileId = cover.fileId;
+  owner.coverUrl = cover.url || '';
+  pendingCovers.delete(owner);
+}
+function imageControl(target, imageUrl, existing = false, purchase) {
   const summary = el('p', {class: 'small', role: 'status'}), box = el('div', {class: 'image-control'});
   const allowed = value => { try { const url = new URL(value); return url.protocol === 'https:' && ['doubanio.com', '360buyimg.com', 'alicdn.com', 'taobaocdn.com'].some(host => url.hostname === host || url.hostname.endsWith('.' + host)); } catch { return false; } };
   const image = el('img', {alt: '封面预览', referrerPolicy: 'no-referrer', hidden: true});
-  let selectedUrl = purchase?.choice.coverUrl ?? imageUrl, working = false;
+  const owner = purchase?.choice || state;
   const gallery = el('div', {class: 'cover-gallery', role: 'group', 'aria-label': '封面候选'});
+  function selectedUrl() {
+    const cover = pendingCovers.get(owner);
+    return cover ? cover.url : target.fileId && owner.coverUrl;
+  }
   function refresh() {
-    summary.textContent = target.fileId ? '封面已上传' : target.fileId === '' ? '将不使用图片' : existing ? '保留原图片' : '可选图片';
-    image.hidden = Boolean(purchase) || target.fileId === '' || !allowed(selectedUrl);
-    if (!image.hidden) image.src = selectedUrl;
-    for (const button of gallery.querySelectorAll('button')) button.setAttribute('aria-pressed', String(Boolean(target.fileId) && button.dataset.url === selectedUrl));
+    const cover = pendingCovers.get(owner);
+    summary.textContent = cover?.file ? `已选图片 · ${cover.file.name}` : cover || target.fileId ? '封面' : target.fileId === '' ? '不使用图片' : existing ? '保留原图片' : '可选图片';
+    image.hidden = Boolean(purchase) || Boolean(cover?.file) || (!cover && target.fileId === '') || !allowed(imageUrl);
+    if (!image.hidden) image.src = imageUrl;
+    const selected = selectedUrl();
+    for (const button of gallery.querySelectorAll('button[data-url]')) button.setAttribute('aria-pressed', String(button.dataset.url === selected));
+    if (!purchase) download.setAttribute('aria-pressed', String(Boolean(selected) && selected === imageUrl));
   }
-  image.addEventListener('error', () => image.hidden = true);
-  const download = el('button', {type: 'button', disabled: !allowed(imageUrl)}, purchase ? '使用订单图片' : '使用来源图片');
-  const local = el('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', 'aria-label': '上传本地图片'});
-  async function run(label, task) {
-    if (working || busy || (state.kind === 'purchase' && ((state.result && !editingSaved()) || state.uncertain))) return;
-    working = true; pendingUploads++; updateSaveState();
-    box.setAttribute('aria-busy', 'true');
-    for (const control of box.querySelectorAll('button, input')) control.disabled = true;
-    summary.textContent = label;
-    try { await task(); }
-    catch (error) { summary.textContent = error.message; }
-    finally {
-      working = false; pendingUploads--; updateSaveState(); box.setAttribute('aria-busy', 'false');
-      for (const control of box.querySelectorAll('button, input')) control.disabled = false;
-      download.disabled = !allowed(imageUrl);
+  function select(cover) {
+    if (busy || state.uncertain) return;
+    if (!cover) {
+      pendingCovers.delete(owner);
+      target.fileId = '';
+    } else if (cover.url && owner.coverUrl === cover.url && (owner.base?.fileId || target.fileId)) {
+      pendingCovers.delete(owner);
+      target.fileId = owner.base?.fileId || target.fileId;
+    } else if (!cover.url || pendingCovers.get(owner)?.url !== cover.url) {
+      pendingCovers.set(owner, cover);
     }
-  }
-  async function upload(data) {
-    if (data.url) {
-      const origin = new URL(data.url).origin + '/*';
-      if (!await chrome.permissions.request({origins: [origin]})) throw new Error('未允许读取该图片域名，可重试或上传本地图片');
-    }
-    const result = await call({type: 'CAPTURE_UPLOAD', ...data, bizType, scope: state.scope});
-    if (!result?.id) throw new Error('图片接口未返回文件 ID');
-    // The user may remove the item or change its target while the upload is in flight.
-    if (!box.isConnected || (purchase && purchase.choice.choice !== (bizType === 'device' ? 'device' : 'wardrobe'))) return;
-    target.fileId = String(result.id); selectedUrl = data.url;
-    if (purchase) purchase.choice.coverUrl = data.url || '';
     change(); refresh();
   }
-  download.addEventListener('click', () => run('正在上传订单／来源图片…', () => upload({url: imageUrl})));
+  image.addEventListener('error', () => image.hidden = true);
+  const download = el('button', {type: 'button', disabled: !allowed(imageUrl), onclick: () => select({url: imageUrl})}, '使用来源图片');
+  const local = el('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', 'aria-label': '选择本地图片'});
   local.addEventListener('change', () => {
     const file = local.files[0]; if (!file) return;
-    if (file.size > 10 * 1024 * 1024) { summary.textContent = '图片须小于 10 MB'; local.value = ''; return; }
-    run('正在上传图片…', async () => {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error('无法读取本地图片')); reader.readAsDataURL(file);
-      });
-      await upload({dataUrl});
-    }).finally(() => { local.value = ''; });
+    local.value = '';
+    if (file.size > 10 * 1024 * 1024) { summary.textContent = '图片须小于 10 MB'; return; }
+    select({file});
   });
   const buttons = el('div', {class: 'image-buttons'}, ...(purchase ? [] : [download]));
   let productStatus;
@@ -166,15 +253,17 @@ function imageControl(target, imageUrl, bizType, existing = false, purchase) {
     const candidates = [];
     if (allowed(imageUrl)) candidates.push({url: imageUrl, label: '订单图'});
     images.forEach((url, index) => { if (allowed(url) && !candidates.some(item => item.url === url)) candidates.push({url, label: `商品图 ${index + 1}`}); });
-    if (target.fileId && allowed(selectedUrl) && !candidates.some(item => item.url === selectedUrl)) candidates.push({url: selectedUrl, label: '已选封面'});
-    gallery.replaceChildren(...candidates.map(({url, label}) => {
+    const selected = selectedUrl();
+    if (allowed(selected) && !candidates.some(item => item.url === selected)) candidates.push({url: selected, label: '已选封面'});
+    gallery.replaceChildren(...candidates.map(({url, label}, index) => {
       const thumb = el('img', {src: url, alt: '', referrerPolicy: 'no-referrer'});
-      const button = el('button', {type: 'button', disabled: working, 'aria-label': `使用${label}`, 'data-url': url, onclick: () => run('正在上传封面…', () => upload({url}))}, thumb, el('span', {}, label));
+      const button = el('button', {type: 'button', 'aria-label': `使用${label}`, 'data-url': url, onclick: () => select({url})}, thumb, el('span', {}, label));
       thumb.addEventListener('error', () => { thumb.hidden = true; button.querySelector('span').textContent = `${label}加载失败`; });
-      return button;
+      const zoom = el('button', {type: 'button', class: 'cover-zoom', title: '查看大图', 'aria-label': `查看大图（${label}）`, 'aria-haspopup': 'dialog',
+        onclick: () => previewCover(candidates, index)}, $('cover-zoom-icon').content.cloneNode(true));
+      return el('div', {class: 'cover-item'}, button, zoom);
     }));
     refresh();
-    if (working) summary.textContent = '正在上传封面…';
   }
   if (purchase) showGallery();
   if (purchase && state.draft.platform === 'jd' && /^\d{1,30}$/.test(purchase.item.sku || '')) {
@@ -222,9 +311,7 @@ function imageControl(target, imageUrl, bizType, existing = false, purchase) {
     // Start after the newly rendered control is attached; concurrent units share one request.
     Promise.resolve().then(() => { if (box.isConnected) return loadImages(); });
   }
-  buttons.append(el('label', {class: 'file-label'}, '上传本地图片', local), el('button', {type: 'button', onclick: () => {
-    target.fileId = ''; if (purchase) delete purchase.choice.coverUrl; change(); refresh();
-  }}, '无图保存'));
+  buttons.append(el('label', {class: 'file-label'}, '选择本地图片', local), el('button', {type: 'button', onclick: () => select(null)}, '无图保存'));
   if (!purchase) box.append(image);
   box.append(el('div', {}, summary, ...(purchase ? [gallery, productStatus, buttons] : [buttons])));
   refresh(); return box;
@@ -262,7 +349,7 @@ function doubanEditor() {
     field(f, 'currentProgress', isBook ? '当前页数' : '当前进度', {type: 'number', min: 0, step: 1})
   );
   if (!isBook) meta.append(field(f, 'rating', '我的评分', {values: [['', '未评分'], ['1', '1 星'], ['2', '2 星'], ['3', '3 星'], ['4', '4 星'], ['5', '5 星']]}));
-  meta.append(field(f, 'remark', '备注', {type: 'textarea', wide: true}), imageControl(f, state.coverImgUrl, isBook ? 'read' : 'movie', Boolean(existing?.fields?.fileId)));
+  meta.append(field(f, 'remark', '备注', {type: 'textarea', wide: true}), imageControl(f, state.coverImgUrl, Boolean(existing?.fields?.fileId)));
   return [panel('来源与收录状态', source), panel(isBook ? '阅读信息' : '观影信息', meta)];
 }
 function existingAsset(item, unit) {
@@ -289,7 +376,10 @@ function assetsFor(item, index) {
   for (let unit = 1; unit <= count; unit++) {
     const wrapper = el('div', {class: 'asset'});
     const existing = existingAsset(item, unit);
-    if (existing) { parent.append(el('p', {class: 'small'}, `第 ${unit} 件已录入${existing.kind === 'device' ? '设备' : '衣柜'} · ${existing.id}`)); continue; }
+    if (existing) {
+      parent.append(el('p', {class: 'small'}, `第 ${unit} 件已录入`, assetLink(existing, existing.kind === 'device' ? '设备' : '衣柜')));
+      continue;
+    }
     const choice = state.assetChoices[index][unit - 1] ||= {choice: 'none', fields: {name: item.title}};
     const detail = el('div');
     function renderDetails() {
@@ -300,13 +390,23 @@ function assetsFor(item, index) {
       const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
       if (kind === 'device') grid.append(field(f, 'type', '设备类型', {values: [['', '未分类'], ...optionPairs('deviceTypes')]}), field(f, 'status', '设备状态', {values: [['', '未设置'], ...optionPairs('deviceStatuses')]}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
       else grid.append(field(f, 'categoryId', '衣物分类', {values: [['', '未分类'], ...optionPairs('wardrobeCategories')]}), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
-      grid.append(imageControl(f, item.imageUrl, kind === 'device' ? 'device' : 'wardrobe_item', false, {item, choice}));
+      grid.append(imageControl(f, item.imageUrl, false, {item, choice}));
       detail.append(grid);
     }
     wrapper.append(field(choice, 'choice', `第 ${unit} 件 · 保存为`, {values: [['none', '暂不录入'], ['device', '创建设备'], ['wardrobe', '加入衣柜']], onchange: () => { delete choice.id; renderDetails(); }}), detail);
     renderDetails(); parent.append(wrapper);
   }
   return parent;
+}
+function skuFromProductLink(platform, value) {
+  let url;
+  try { url = new URL(value); } catch { return; }
+  if (!['https:', 'http:'].includes(url.protocol)) return;
+  if (platform === 'jd' && url.hostname === 'item.jd.com') return url.pathname.match(/^\/(\d{1,30})\.html$/)?.[1];
+  if (platform === 'taobao' && ['item.taobao.com', 'detail.tmall.com'].includes(url.hostname) && url.pathname === '/item.htm') {
+    const id = url.searchParams.get('id');
+    if (/^\d+$/.test(id)) return id;
+  }
 }
 function purchaseEditor() {
   const o = state.draft;
@@ -323,12 +423,20 @@ function purchaseEditor() {
     itemPanel.append(el('div', {class: 'item-heading'}, el('h2', {}, `商品 ${index + 1}`), el('button', {type: 'button', class: 'quiet', onclick: () => { o.items.splice(index, 1); state.assetChoices.splice(index, 1); change(); render(); }}, '移除此行')));
     const assets = el('div');
     const grid = fields(
-      field(item, 'sku', '商品 ID', {disabled: Boolean(state.existingAssets?.length)}),
       field(item, 'title', '商品名称', {required: true, wide: true}),
       field(item, 'spec', '规格', {}),
       field(item, 'quantity', '购买数量', {type: 'number', min: 1, max: 100, step: 1, required: true, onchange: () => assets.replaceChildren(assetsFor(item, index))}),
       field(item, 'paidAmount', '本行实付（含运费、优惠）', {required: true})
     );
+    if (!item.sku?.trim() || (manualProductLinks.has(item) && !state.existingAssets?.some(asset => asset.sourceItemId === item.sourceItemId))) {
+      // Keep pasted URLs and their query parameters out of the order payload.
+      if (!manualProductLinks.has(item)) manualProductLinks.set(item, {});
+      const link = field(manualProductLinks.get(item), 'productLink', '商品链接', {wide: true, placeholder: '粘贴商品详情页链接', onchange: value => {
+        item.sku = skuFromProductLink(o.platform, value);
+      }});
+      link.addEventListener('change', () => assets.replaceChildren(assetsFor(item, index)));
+      grid.prepend(link);
+    }
     assets.append(assetsFor(item, index)); itemPanel.append(grid, assets); result.push(itemPanel);
   });
   result.push(el('div', {class: 'image-buttons'}, el('button', {type: 'button', onclick: () => { o.items.push({sourceItemId: `local:${crypto.randomUUID()}`, title: '', quantity: 1, paidAmount: ''}); change(); render(); }}, '添加商品行'), el('button', {type: 'button', onclick: () => {
@@ -346,14 +454,17 @@ function editableAssetFields(kind, value) {
 function assetChanges(edit) {
   return Object.fromEntries(EDIT_FIELDS[edit.kind].filter(key => edit.fields[key] !== edit.base[key]).map(key => [key, edit.fields[key]]));
 }
+function hasAssetChanges(edit) {
+  return pendingCovers.has(edit) || Object.keys(assetChanges(edit)).length > 0;
+}
 function assetMessage(type, asset, extra = {}) {
   return call({type, kind: asset.kind, id: asset.id, scope: state.scope, ...extra});
 }
 async function beginAssetEdits() {
-  if (busy || pendingUploads) return;
+  if (busy) return;
   if (!state.result && state.existingAssets?.length) state.result = {operation: 'existing', assets: state.existingAssets};
   if (!state.result) return;
-  if (editingSaved() && state.assetEdits.some(edit => Object.keys(assetChanges(edit)).length) && !confirm('重新读取会放弃尚未保存的修改，继续吗？')) return;
+  if (editingSaved() && state.assetEdits.some(hasAssetChanges) && !confirm('重新读取会放弃尚未保存的修改，继续吗？')) return;
   savedReadError = '';
   setBusy(true, '正在读取已保存物品…'); render();
   try {
@@ -381,19 +492,28 @@ function savedAssetsEditor() {
     if (edit.kind === 'device') grid.append(field(f, 'type', '设备类型', {values: values('type', 'deviceTypes', '未分类')}), field(f, 'status', '设备状态', {values: values('status', 'deviceStatuses', '未设置')}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
     else grid.append(field(f, 'categoryId', '衣物分类', {values: values('categoryId', 'wardrobeCategories', '未分类')}), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
     const item = state.draft.items.find(item => item.sourceItemId === edit.sourceItemId) || {};
-    grid.append(imageControl(f, item.imageUrl, edit.kind === 'device' ? 'device' : 'wardrobe_item', Boolean(edit.base.fileId), {item, choice: edit}));
-    return panel(`第 ${index + 1} 件 · ${edit.kind === 'device' ? '设备' : '衣物'}`, el('p', {class: 'small'}, `已保存物品 · ${edit.id}`), grid);
+    grid.append(imageControl(f, item.imageUrl, Boolean(edit.base.fileId), {item, choice: edit}));
+    return panel(`第 ${index + 1} 件 · ${edit.kind === 'device' ? '设备' : '衣物'}`, el('p', {class: 'small'}, assetLink(edit, '已保存物品')), grid);
   });
 }
 async function saveAssetEdits() {
-  const edits = state.assetEdits.filter(edit => Object.keys(assetChanges(edit)).length);
+  const edits = state.assetEdits.filter(hasAssetChanges);
   if (!edits.length) return;
   if (edits.some(edit => !edit.fields.name.trim())) { message('请填写物品名称', true); return; }
   setBusy(true, '正在保存物品修改…');
   let completed = 0;
   try {
-    for (const edit of edits) {
-      const current = await assetMessage('CAPTURE_ASSET_UPDATE', edit, {changes: assetChanges(edit), base: edit.base});
+    const jobs = [];
+    const updates = edits.map(edit => {
+      const changes = assetChanges(edit);
+      queueCover(jobs, edit, changes);
+      return {edit, changes};
+    });
+    if (jobs.length) await attachCovers(jobs);
+    for (const {edit, changes} of updates) {
+      const current = await assetMessage('CAPTURE_ASSET_UPDATE', edit, {changes, base: edit.base});
+      confirmCover(edit);
+      if (!current.fileId) edit.coverUrl = '';
       const next = editableAssetFields(edit.kind, current);
       // Keep successful updates in memory so a partial retry only sends failed edits.
       edit.fields = next; edit.base = structuredClone(next);
@@ -427,7 +547,7 @@ async function switchDoubanSource() {
 async function preview() {
   if (sourceChangePromise) { await sourceChangePromise; }
   if (sourcePendingUrl !== undefined) { try { await switchDoubanSource(); } catch (error) { message(error.message, true); return; } }
-  if (busy || pendingUploads || (state.kind === 'purchase' && ((state.result && !editingSaved()) || state.uncertain))) return; setBusy(true, state.kind === 'douban' ? '正在解析并查重…' : '正在检查商品信息…');
+  if (busy || (state.kind === 'purchase' && ((state.result && !editingSaved()) || state.uncertain))) return; setBusy(true, state.kind === 'douban' ? '正在解析并查重…' : '正在检查商品信息…');
   try {
     const localChanges = state.kind === 'douban' && state.baseFields ? dirtyDouban() : {};
     const request = previewRequest();
@@ -446,7 +566,7 @@ async function preview() {
   } catch (error) { message(error.message, true); }
   finally { setBusy(false); }
 }
-function commitPayload() {
+function commitPayload(jobs) {
   if (state.kind === 'douban') {
     const existing = state.preview.existing;
     const fields = existing && state.action === 'update' ? dirtyDouban() : pickDouban(state.fields);
@@ -454,6 +574,7 @@ function commitPayload() {
     if (Number(state.fields.totalProgress) > 0 && Number(state.fields.currentProgress) > Number(state.fields.totalProgress)) throw new Error('当前进度不能大于总进度');
     for (const key of ['remark', 'author', 'director', 'fileId']) if (fields[key] === '') fields[key] = null;
     if (fields.rating !== undefined) fields.rating = fields.rating === '' || fields.rating === null ? null : Number(fields.rating);
+    queueCover(jobs, state, fields);
     return {url: state.draft.url, action: state.action || 'create', ...(existing ? {existingId: String(existing.id), version: existing.version} : {}), fields};
   }
   const order = previewRequest(); C.validateOrder(order);
@@ -464,11 +585,12 @@ function commitPayload() {
       const existing = existingAsset(item, unit);
       if (existing) { assets.push({sourceItemId: item.sourceItemId, unitIndex: unit, kind: existing.kind, existingId: existing.id}); continue; }
       const choice = state.assetChoices[index]?.[unit - 1]; if (!choice || choice.choice === 'none') continue;
-      if (!item.sku?.trim()) throw new Error('请填写选中商品的商品 ID');
+      if (!item.sku?.trim()) throw new Error(`请为商品 ${index + 1} 粘贴有效的${order.platform === 'jd' ? '京东' : '淘宝或天猫'}商品详情页链接`);
       const kind = choice.choice;
       if (!['device', 'wardrobe'].includes(kind)) throw new Error('请选择设备或衣柜');
       const fields = {...choice.fields};
       for (const key of ['categoryId', 'type', 'status']) if (fields[key] === '') delete fields[key];
+      queueCover(jobs, choice, fields);
       assets.push({sourceItemId: item.sourceItemId, unitIndex: unit, kind, fields});
     }
   });
@@ -476,13 +598,16 @@ function commitPayload() {
   return {order, amountConfirmed: true, assets};
 }
 async function commit(event) {
-  event.preventDefault(); if (busy || pendingUploads) return;
+  event.preventDefault(); if (busy) return;
   if (editingSaved()) return saveAssetEdits();
   if (state.kind === 'purchase' && state.result) return;
   let dispatched = false;
   try {
     if (state.kind === 'douban' && (sourcePendingUrl !== undefined || !state.preview || state.previewFingerprint !== C.stableJSON(previewRequest()))) throw new Error('信息已修改，请重新预览与查重');
-    const payload = commitPayload();
+    const jobs = [];
+    const payload = commitPayload(jobs);
+    setBusy(true, '正在保存，请勿重复操作…');
+    if (jobs.length) await attachCovers(jobs);
     if (state.uncertain && state.submission?.fingerprint !== C.stableJSON(payload)) throw new Error('上次结果不确定，不能修改内容后换请求标识重试；请先核实设备／衣柜');
     state.submission = C.submission(state.submission, payload);
     state.submission.startedAt ||= Date.now();
@@ -490,10 +615,10 @@ async function commit(event) {
     // A refreshed in-flight page must not silently become a new creation form.
     state.uncertain = true;
     updateLocation(true);
-    setBusy(true, '正在保存，请勿重复操作…');
     dispatched = true;
     const result = await api(`/capture/${state.kind}/commit`, {...payload, idempotencyKey: state.submission.key});
     if (state.kind === 'douban' ? !result?.id : !Array.isArray(result?.assets) || !result.assets.length || result.assets.some(asset => !asset.id)) { const error = new Error('服务未返回完整记录 ID，保存结果不确定，请先到 AIO Life 核实'); error.uncertain = true; throw error; }
+    for (const {owner} of jobs) confirmCover(owner);
     state.uncertain = false;
     state.result = result;
     if (state.kind === 'purchase') {
@@ -541,7 +666,7 @@ async function init() {
     $('preview').hidden = state.kind === 'purchase';
     $('preview').textContent = '预览与查重';
     $('edit-saved').addEventListener('click', beginAssetEdits);
-    $('remaining-assets').addEventListener('click', () => { if (editingSaved() && state.assetEdits.some(edit => Object.keys(assetChanges(edit)).length) && !confirm('切换会放弃尚未保存的修改，继续吗？')) return; state.result = null; delete state.assetEdits; $('result').hidden = true; render(); message('已保存物品不会重复录入，请选择其余商品。'); });
+    $('remaining-assets').addEventListener('click', () => { if (editingSaved() && state.assetEdits.some(hasAssetChanges) && !confirm('切换会放弃尚未保存的修改，继续吗？')) return; state.result = null; delete state.assetEdits; $('result').hidden = true; render(); message('已保存物品不会重复录入，请选择其余商品。'); });
     $('preview').addEventListener('click', preview); $('capture-form').addEventListener('submit', commit);
     render();
     if (!config.configured) { message('请先从浏览器工具栏打开插件并连接 AIO Life，然后重新采集。', true); return; }

@@ -39,6 +39,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 .image-control img { width: 76px; height: 88px; object-fit: contain; border-radius: 6px; background: var(--bg); }
 .image-control > div { flex: 1; min-width: 220px; }
 .image-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.image-buttons button[aria-pressed="true"] { border-color: var(--primary); }
 .image-buttons button, .file-label { font-size: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; background: var(--surface); }
 .file-label input { width: 1px; height: 1px; position: absolute; opacity: 0; }
 .file-label:focus-within { outline: 2px solid var(--focus); }
@@ -49,6 +50,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 .actions > div { display: flex; gap: 8px; flex-shrink: 0; }
 .privacy-note { color: var(--muted); font-size: 11px; line-height: 1.7; margin-top: 20px; }
 a { color: var(--accent); }
+.asset-link { text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.asset-link::after { content: "↗"; display: inline-block; margin-left: 4px; }
+.asset-link:hover { text-decoration-thickness: 2px; }
+.asset-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 3px; }
 @media (max-width: 700px) { .capture-app { padding: 22px 16px; } .capture-header { flex-direction: column; gap: 10px; } .fields { grid-template-columns: 1fr; } .panel { padding: 18px; } .actions { flex-direction: column; align-items: stretch; } .actions > div { justify-content: flex-end; } .capture-header h1 { font-size: 23px; } }
 
 .capture-header p:empty, .actions p:empty { display: none; }
@@ -58,13 +63,25 @@ a { color: var(--accent); }
 
 .cover-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .cover-gallery[hidden] { display: none; }
-.cover-gallery button { padding: 4px; border: 2px solid var(--border); }
-.cover-gallery button[aria-pressed="true"] { border-color: var(--primary); }
+.cover-item { position: relative; }
+.cover-item button[data-url] { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 88px; padding: 4px; border: 2px solid var(--border); }
+.cover-item img[hidden] + span { display: grid; place-items: center; min-height: 96px; padding-top: 24px; }
+.cover-item button[aria-pressed="true"] { border-color: var(--primary); }
+.cover-item span { font-size: 11px; line-height: 1.5; }
+.cover-zoom { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 0; border-radius: 50%; color: white; background: rgb(0 0 0 / 60%); cursor: zoom-in; }
+.cover-zoom:hover, .cover-zoom:focus-visible { background: rgb(0 0 0 / 85%); }
 .cover-gallery img { display: block; width: 76px; height: 76px; }
 .product-link { align-self: center; font-size: 12px; padding: 8px 0; }
 .image-control img[hidden] { display: none; }
 
-.cover-gallery button { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.cover-gallery button span { font-size: 11px; line-height: 1.5; }
 .cover-placeholder { width: 88px; min-height: 106px; display: flex; align-items: center; text-align: center; padding: 8px; border-radius: 8px; background: var(--bg); color: var(--muted); font-size: 12px; }
 .image-control [role="status"]:empty { display: none; }
+
+html:has(.cover-viewer[open]) { overflow: hidden; }
+.cover-viewer { padding: 0; border: 0; background: transparent; color: white; }
+.cover-viewer::backdrop { background: rgb(0 0 0 / 85%); }
+.cover-stage { container-type: size; display: grid; grid-template: 100% / 100%; place-items: center; width: min(90vw, 1120px); height: min(80dvh, 100dvh - 100px); }
+.cover-stage img { max-width: 100%; max-height: 100%; height: auto; }
+.cover-toolbar { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 12px; }
+.cover-toolbar span { min-width: 120px; text-align: center; font-variant-numeric: tabular-nums; }
+.cover-toolbar button { width: 36px; height: 36px; padding: 0; border-radius: 50%; background: #292a2e; border-color: #555; color: white; font-size: 24px; line-height: 1; }

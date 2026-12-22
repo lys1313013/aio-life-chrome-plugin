@@ -9,70 +9,31 @@
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <symbol id="icon-play" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="5"/><path d="m10 9 5 3-5 3Z"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M9.5 4.5 10 2h4l.5 2.5 2.7 1.6 2.5-.8 2 3.4-1.9 1.8v3l1.9 1.8-2 3.4-2.5-.8-2.7 1.6L14 22h-4l-.5-2.5-2.7-1.6-2.5.8-2-3.4 1.9-1.8v-3L2.3 8.7l2-3.4 2.5.8Z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+    <symbol id="icon-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></symbol>
     <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="icon-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m8 12 3 3 5-6"/></symbol>
     <symbol id="icon-book" viewBox="0 0 24 24"><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14"/></symbol>
     <symbol id="icon-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M9 8v8m6-8v8"/></symbol>
     <symbol id="icon-remove" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
     <symbol id="icon-retry" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></symbol>
-    <symbol id="icon-key" viewBox="0 0 24 24"><circle cx="8" cy="9" r="4"/><path d="m11 12 8 8m-4-4 3-3m0 6 3-3"/></symbol>
-    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
     <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
   </svg>
 
   <main class="popup">
     <header class="header">
       <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="m7 23 9-16 9 16M11 17h10"/><circle cx="24" cy="8" r="2"/></svg></div>
-      <div class="brand-copy"><h1>AIO Life</h1></div>
-      <span class="platform-badge" id="platform-badge">浏览器助手</span>
+      <h1>AIO Life</h1>
+      <button type="button" id="toggle-settings" class="icon-button" title="连接设置" aria-label="连接设置" aria-controls="auth-settings" aria-expanded="false" aria-describedby="auth-state" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>
+      </button>
     </header>
 
-    <section class="video-card" aria-labelledby="video-title">
-      <span class="video-icon"><svg class="icon"><use href="#icon-play"/></svg></span>
-      <div class="video-copy"><span class="eyebrow" id="video-label">当前页面</span><h2 id="video-title">正在读取…</h2><p id="video-meta"></p></div>
-    </section>
-
-    <section class="tag-section" aria-labelledby="tag-heading">
-      <div class="section-heading">
-        <h2 id="tag-heading">标记视频</h2>
-        <span id="video-state" role="status"></span>
-        <button type="button" class="icon-button" id="retry-video" aria-label="重新查询" title="重新查询" hidden><svg class="icon"><use href="#icon-retry"/></svg></button>
-        <button type="button" class="icon-button" id="remove-video" aria-label="移除视频记录" title="移除视频记录" hidden><svg class="icon"><use href="#icon-remove"/></svg></button>
-      </div>
-      <div id="video-notice" hidden>
-        <p id="video-notice-text" role="alert"></p>
-        <button type="button" id="reload-extension" hidden>重新加载插件</button>
-      </div>
-      <div id="remove-confirmation" role="group" aria-labelledby="remove-warning" hidden>
-        <p id="remove-warning">移除整条视频记录？所有分 P 的观看进度和笔记将一并移除。</p>
-        <div>
-          <button type="button" id="cancel-remove">取消</button>
-          <button type="button" id="confirm-remove">确认移除</button>
-        </div>
-      </div>
-      <div class="tag-list">
-        <button type="button" class="tag-item" data-tag="待看" data-status="not_started" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-clock"/></svg></span><span class="tag-copy"><strong>待看</strong></span><svg class="icon tag-arrow"><use href="#icon-chevron"/></svg></button>
-        <button type="button" class="tag-item" data-tag="已看" data-status="completed" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-check"/></svg></span><span class="tag-copy"><strong>已看</strong></span><svg class="icon tag-arrow"><use href="#icon-chevron"/></svg></button>
-        <button type="button" class="tag-item" data-tag="学习中" data-status="in_progress" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-book"/></svg></span><span class="tag-copy"><strong>学习中</strong></span><svg class="icon tag-arrow"><use href="#icon-chevron"/></svg></button>
-        <button type="button" class="tag-item" data-tag="暂停" data-status="on_hold" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-pause"/></svg></span><span class="tag-copy"><strong>暂停</strong></span><svg class="icon tag-arrow"><use href="#icon-chevron"/></svg></button>
-      </div>
-    </section>
-
-    <section class="capture-section" aria-label="网页采集">
-      <button type="button" id="capture-page" class="capture-button" disabled>采集当前页面</button>
-    </section>
-
-    <section class="auto-sync-setting" aria-label="豆瓣自动同步">
-      <label><input type="checkbox" id="douban-auto-toggle"><span>豆瓣标记自动同步</span></label>
-      <p>同步想看、看过；取消标记也会移除观影记录。</p>
-      <p id="douban-auto-state" role="status"></p>
-    </section>
-
-    <details class="settings" id="auth-settings">
-      <summary><svg class="icon"><use href="#icon-key"/></svg><span>连接设置</span><span class="auth-state" id="auth-state">未连接</span><svg class="icon settings-chevron"><use href="#icon-chevron"/></svg></summary>
-      <div class="settings-body account-actions">
-        <button type="button" id="connect-account">使用 AIO Life 登录</button>
+    <section class="settings" id="auth-settings" aria-labelledby="settings-heading" hidden>
+      <div class="account-actions">
+        <h2 id="settings-heading">连接设置</h2>
+        <span class="auth-state" id="auth-state">未连接</span>
+        <button type="button" id="connect-account" hidden>使用 AIO Life 登录</button>
         <button type="button" id="disconnect-account" hidden>断开连接</button>
       </div>
       <form id="auth-form" class="settings-body">
@@ -82,8 +43,46 @@
         <div class="token-field" id="manual-token-field" hidden><input type="password" id="auth-token" placeholder="粘贴 Token，留空不变" autocomplete="off" spellcheck="false"><button type="button" id="toggle-auth" class="icon-button" aria-label="显示 Token" aria-pressed="false"><svg class="icon"><use href="#icon-eye"/></svg></button></div>
         <div class="settings-actions"><p>仅保存在当前浏览器</p><button type="button" id="clear-auth" class="icon-button" hidden aria-label="清除已保存 Token" title="清除已保存 Token">×</button><button type="submit" id="save-auth">保存配置</button></div>
       </form>
-    </details>
+    </section>
 
+    <section class="tag-section" aria-labelledby="tag-heading" hidden>
+      <div class="section-heading">
+        <h2 id="tag-heading">标记视频<span id="video-part"></span></h2>
+        <span id="video-state" role="status"></span>
+        <button type="button" class="icon-button" id="retry-video" aria-label="重新查询" title="重新查询" hidden><svg class="icon"><use href="#icon-retry"/></svg></button>
+        <button type="button" class="icon-button" id="remove-video" aria-label="移除视频记录" title="移除视频记录" hidden><svg class="icon"><use href="#icon-remove"/></svg></button>
+      </div>
+      <div id="video-notice" hidden>
+        <p id="video-notice-text" role="alert"></p>
+        <button type="button" id="reload-extension" hidden>重新加载插件</button>
+      </div>
+      <div id="remove-confirmation" role="group" aria-labelledby="remove-warning" aria-describedby="remove-title" hidden>
+        <p id="remove-title"></p>
+        <p id="remove-warning">移除整条视频记录？所有分 P 的观看进度和笔记将一并移除。</p>
+        <div>
+          <button type="button" id="cancel-remove">取消</button>
+          <button type="button" id="confirm-remove">确认移除</button>
+        </div>
+      </div>
+      <div class="tag-list">
+        <button type="button" class="tag-item" data-tag="待看" data-status="not_started" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-clock"/></svg></span>待看</button>
+        <button type="button" class="tag-item" data-tag="已看" data-status="completed" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-check"/></svg></span>已看</button>
+        <button type="button" class="tag-item" data-tag="学习中" data-status="in_progress" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-book"/></svg></span>学习中</button>
+        <button type="button" class="tag-item" data-tag="暂停" data-status="on_hold" disabled><span class="tag-icon"><svg class="icon"><use href="#icon-pause"/></svg></span>暂停</button>
+      </div>
+    </section>
+
+    <section class="capture-section" aria-label="网页采集" hidden>
+      <button type="button" id="capture-page" class="capture-button" disabled><span id="capture-label"></span><svg class="icon" aria-hidden="true"><use href="#icon-open"/></svg></button>
+    </section>
+
+    <section class="auto-sync-setting" aria-label="豆瓣自动同步" hidden>
+      <label><span>豆瓣标记自动同步</span><input type="checkbox" id="douban-auto-toggle" aria-describedby="douban-auto-note" disabled></label>
+      <p id="douban-auto-note">同步想看和看过，取消标记也会移除观影记录。</p>
+      <p id="douban-auto-state" role="status"></p>
+    </section>
+
+    <p id="unsupported-page" hidden>请打开订单详情页、书影音详情页或视频播放页。</p>
     <footer class="footer"><span class="status-dot" id="status-dot" aria-hidden="true"></span><p id="status" role="status" aria-live="polite"></p></footer>
   </main>
   <script src="shared/config.js"></script>

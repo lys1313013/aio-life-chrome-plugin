@@ -7,6 +7,7 @@ const {HANDOFF_PROTOCOL} = require('../capture/core.js');
 const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const capture = {kind: 'douban', sourceKey: 'movie.douban.com:1300267', draft: {url: 'https://movie.douban.com/subject/1300267/', metadata: {title: '乱世佳人', type: 1}}, warnings: []};
+const jdOrder = 'https://details.jd.com/normal/item.action?orderid=1234567';
 
 async function until(predicate) {
   for (let i = 0; i < 100; i++) {
@@ -16,7 +17,12 @@ async function until(predicate) {
   throw new Error('Popup did not settle');
 }
 
-async function popup(protocolAt = () => HANDOFF_PROTOCOL, settings = {}) {
+async function popup({
+  url = capture.draft.url,
+  query = async () => [{id: 7, title: '测试页面标题', url}],
+  protocolAt = () => HANDOFF_PROTOCOL,
+  settings = {},
+} = {}) {
   const dom = new JSDOM(read('popup.html'), {url: 'https://extension.test/popup.html', runScripts: 'outside-only'});
   const w = dom.window, calls = [], scripts = [];
   const close = w.close.bind(w);
@@ -33,19 +39,85 @@ async function popup(protocolAt = () => HANDOFF_PROTOCOL, settings = {}) {
       if (message.type === 'CAPTURE_OPEN') return {success: true, data: {id: 'capture-transfer'}};
       throw new Error('Unexpected message: ' + message.type);
     }},
-    tabs: {query: async () => [{id: 7, title: '乱世佳人 (豆瓣)', url: capture.draft.url}]},
+    tabs: {query},
     scripting: {executeScript: async options => { scripts.push(options); return options.files ? [] : [{result: structuredClone(capture)}]; }}
   };
   w.eval(read('shared/config.js'));
   w.eval(read('capture/core.js'));
   w.eval(read('popup.js'));
-  await until(() => !w.document.querySelector('#capture-page').disabled);
+  await until(() => !w.document.querySelector('#toggle-settings').disabled);
   return {dom, calls, scripts, close, get closed() { return closed; }};
 }
 
+test('only Douban movie details show and read automatic sync settings', async () => {
+  for (const [url, action, sync] of [
+    [jdOrder, '录入设备／衣柜', false],
+    ['https://trade.taobao.com/trade/detail/trade_order_detail.htm?bizOrderId=123', '录入设备／衣柜', false],
+    ['https://book.douban.com/subject/123/', '加入阅读', false],
+    [capture.draft.url, '加入观影', true],
+    ['https://movie.douban.com/top250', '', false],
+    ['https://item.jd.com/123.html', '', false],
+  ]) {
+    const ctx = await popup({url});
+    try {
+      const doc = ctx.dom.window.document;
+      assert.equal(doc.querySelector('.capture-section').hidden, !action, url);
+      assert.equal(doc.querySelector('#capture-page').textContent, action, url);
+      assert.equal(doc.querySelector('#capture-page').disabled, !action, url);
+      assert.equal(doc.querySelector('#unsupported-page').hidden, Boolean(action), url);
+      assert.equal(doc.querySelector('.tag-section').hidden, true, url);
+      assert.equal(doc.querySelector('.auto-sync-setting').hidden, !sync, url);
+      assert.equal(ctx.calls.filter(message => message.type === 'DOUBAN_AUTO_SETTINGS_GET').length, Number(sync), url);
+      assert.doesNotMatch(doc.body.textContent, /当前页面|测试页面标题/);
+    } finally { ctx.close(); }
+  }
+});
+
+test('connection settings stay collapsed until the header button is used', async () => {
+  const ctx = await popup({url: jdOrder, settings: {account: '测试账号'}});
+  try {
+    const doc = ctx.dom.window.document;
+    const toggle = doc.querySelector('header #toggle-settings');
+    const panel = doc.getElementById(toggle.getAttribute('aria-controls'));
+    assert.equal(panel.hidden, true);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    toggle.click();
+    assert.equal(panel.hidden, false);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(panel.querySelector('#auth-state').textContent, '测试账号');
+    toggle.click();
+    assert.equal(panel.hidden, true);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  } finally { ctx.close(); }
+});
+
+test('connection settings remain available when the tab cannot be read', async () => {
+  const ctx = await popup({query: async () => { throw new Error('Tab unavailable'); }});
+  try {
+    const doc = ctx.dom.window.document;
+    assert.match(doc.querySelector('#unsupported-page').textContent, /无法读取标签页/);
+    assert.equal(doc.querySelector('.capture-section').hidden, true);
+    assert.equal(doc.querySelector('.auto-sync-setting').hidden, true);
+    doc.querySelector('#toggle-settings').click();
+    assert.equal(doc.querySelector('#auth-settings').hidden, false);
+  } finally { ctx.close(); }
+});
+
+test('an unconnected custom service opens Token settings before extracting an order', async () => {
+  const ctx = await popup({url: jdOrder, settings: {configured: false, webLogin: false}});
+  try {
+    const doc = ctx.dom.window.document;
+    assert.equal(doc.querySelector('#auth-settings').hidden, true);
+    doc.querySelector('#capture-page').click();
+    assert.equal(doc.querySelector('#auth-settings').hidden, false);
+    assert.equal(doc.activeElement.id, 'auth-token');
+    assert.equal(ctx.scripts.length, 0);
+  } finally { ctx.close(); }
+});
+
 test('capture rechecks background protocol before extracting a page or opening the editor', async () => {
   for (const protocol of [undefined, 'obsolete']) {
-    const ctx = await popup(read => read === 1 ? HANDOFF_PROTOCOL : protocol);
+    const ctx = await popup({protocolAt: read => read === 1 ? HANDOFF_PROTOCOL : protocol});
     try {
       const doc = ctx.dom.window.document;
       doc.querySelector('#capture-page').click();
@@ -73,9 +145,9 @@ test('current capture protocol extracts Douban data and opens one editor', async
 });
 
 test('opening the unconnected official extension starts the AIO Life flow automatically', async () => {
-  const ctx = await popup(undefined, {
+  const ctx = await popup({settings: {
     base: 'https://aiolife.top/api', configured: false, webLogin: true, autoLogin: true,
-  });
+  }});
   try {
     await until(() => ctx.dom.window.document.querySelector('#auth-state').textContent === '插件测试账号');
     assert.equal(ctx.calls.filter(message => message.type === 'CAPTURE_AUTH_CONNECT').length, 1);

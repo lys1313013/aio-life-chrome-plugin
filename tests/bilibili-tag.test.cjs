@@ -122,7 +122,6 @@ async function popup(app) {
   const w = dom.window;
   w.chrome = {
     runtime: { sendMessage: async message => {
-      if (message.type === 'DOUBAN_AUTO_SETTINGS_GET') return { success: true, data: { enabled: false } };
       if (message.type === 'CAPTURE_CONFIG_GET') {
         const {base, scope} = await app.config();
         return {success: true, data: {base, scope, configured: true}};
@@ -186,12 +185,17 @@ test('已有记录显示状态，不重复添加，取消不写入，确认移�
     const remove = doc.querySelector('#remove-video');
     const confirm = doc.querySelector('#confirm-remove');
     const tags = [...doc.querySelectorAll('.tag-item')];
+    assert.equal(doc.querySelector('.tag-section').hidden, false);
+    assert.equal(doc.querySelector('.capture-section').hidden, true);
+    assert.equal(doc.querySelector('.auto-sync-setting').hidden, true);
+    assert.match(doc.querySelector('#video-part').textContent, /第 2 P/);
     assert.equal(doc.querySelector('#video-state').textContent, '已添加 · 学习中');
     assert.equal(doc.querySelector('.is-selected').dataset.tag, '学习中');
     assert.ok(tags.every(item => item.disabled));
     tags[0].click();
     remove.click();
     assert.equal(doc.querySelector('#remove-confirmation').hidden, false);
+    assert.equal(doc.querySelector('#remove-title').textContent, '测试视频');
     doc.querySelector('#cancel-remove').click();
     assert.equal(app.calls.length, 1);
     remove.click();

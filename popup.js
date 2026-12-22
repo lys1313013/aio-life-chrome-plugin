@@ -7,6 +7,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const authState = document.getElementById('auth-state');
   const saveAuthBtn = document.getElementById('save-auth');
   const authSettings = document.getElementById('auth-settings');
+  const settingsButton = document.getElementById('toggle-settings');
   const toggleAuth = document.getElementById('toggle-auth');
   const connectButton = document.getElementById('connect-account');
   const disconnectButton = document.getElementById('disconnect-account');
@@ -45,10 +46,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     statusDot.dataset.state = state;
   }
 
+  function setSettingsOpen(open) {
+    authSettings.hidden = !open;
+    settingsButton.setAttribute('aria-expanded', String(open));
+  }
+  settingsButton.addEventListener('click', () => setSettingsOpen(authSettings.hidden));
+
   function updateAuthState(config) {
     connection = config;
     authState.textContent = config.configured ? config.account || '已连接' : '未连接';
+    authState.title = authState.textContent;
     authState.classList.toggle('is-configured', config.configured);
+    settingsButton.classList.toggle('is-configured', config.configured);
+    settingsButton.disabled = false;
     connectButton.hidden = !config.webLogin || config.configured;
     disconnectButton.hidden = !config.account;
     updateManualFields();
@@ -102,19 +112,34 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  const autoToggle = document.getElementById('douban-auto-toggle');
-  const autoState = document.getElementById('douban-auto-state');
-  try { const settings = await call({type: 'DOUBAN_AUTO_SETTINGS_GET'}); autoToggle.checked = settings.enabled; autoState.textContent = ''; }
-  catch (error) { autoState.textContent = error.message; }
-  autoToggle.addEventListener('change', async () => {
-    const requested = autoToggle.checked; autoToggle.disabled = true;
+  async function initDoubanSync() {
+    const autoToggle = document.getElementById('douban-auto-toggle');
+    const autoState = document.getElementById('douban-auto-state');
+    document.querySelector('.auto-sync-setting').hidden = false;
     try {
-      if (requested && !await chrome.permissions.request({origins: ['https://movie.douban.com/*']})) throw new Error('未授予豆瓣站点权限，自动同步保持关闭');
-      const settings = await call({type: 'DOUBAN_AUTO_SETTINGS_SET', enabled: requested});
-      autoToggle.checked = settings.enabled; autoState.textContent = '';
-    } catch (error) { autoToggle.checked = !requested; autoState.textContent = error.message; }
-    finally { autoToggle.disabled = false; }
-  });
+      const settings = await call({type: 'DOUBAN_AUTO_SETTINGS_GET'});
+      autoToggle.checked = settings.enabled;
+      autoToggle.disabled = false;
+    } catch (error) {
+      autoState.textContent = error.message;
+      return;
+    }
+    autoToggle.addEventListener('change', async () => {
+      const requested = autoToggle.checked;
+      autoToggle.disabled = true;
+      try {
+        if (requested && !await chrome.permissions.request({origins: ['https://movie.douban.com/*']})) throw new Error('未授予豆瓣站点权限，自动同步保持关闭');
+        const settings = await call({type: 'DOUBAN_AUTO_SETTINGS_SET', enabled: requested});
+        autoToggle.checked = settings.enabled;
+        autoState.textContent = '';
+      } catch (error) {
+        autoToggle.checked = !requested;
+        autoState.textContent = error.message;
+      } finally {
+        autoToggle.disabled = false;
+      }
+    });
+  }
 
   toggleAuth.addEventListener('click', () => {
     const show = authInput.type === 'password';
@@ -146,45 +171,54 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   try {
+    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } catch {
+    document.getElementById('unsupported-page').textContent = '暂时无法读取标签页，请重新打开插件。';
+  }
+
+  try {
+    const url = tab?.url ? new URL(tab.url) : null;
+    const identity = AioCapture.identify(tab?.url);
+    bvid = url?.origin === 'https://www.bilibili.com' && extractBvid(url.pathname);
+    if (bvid) {
+      document.querySelector('.tag-section').hidden = false;
+      const part = url.searchParams.get('p');
+      if (/^[1-9]\d{0,4}$/.test(part)) document.getElementById('video-part').textContent = ` · 第 ${part} P`;
+      document.getElementById('remove-title').textContent = tab.title?.replace(/_哔哩哔哩_bilibili$/, '').trim() || bvid;
+      videoState.textContent = '查询中…';
+    } else if (identity) {
+      document.querySelector('.capture-section').hidden = false;
+      const label = document.getElementById('capture-label');
+      if (identity.kind === 'douban') {
+        label.textContent = identity.mediaType === 'book' ? '加入阅读' : '加入观影';
+        if (identity.mediaType === 'movie' && url.origin === 'https://movie.douban.com' && !url.username && !url.password) {
+          void initDoubanSync();
+        }
+      } else {
+        label.textContent = '录入设备／衣柜';
+      }
+    } else {
+      document.getElementById('unsupported-page').hidden = false;
+    }
     let result = await call({type: 'CAPTURE_CONFIG_GET'});
     if (result.webLogin && result.account && result.configured) result = await call({type: 'CAPTURE_AUTH_STATUS'});
     apiInput.value = result.base;
     updateAuthState(result);
-    authSettings.open = !result.configured;
-    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const url = tab?.url ? new URL(tab.url) : null;
-    const identity = AioCapture.identify(tab?.url);
     captureButton.disabled = !identity;
-    if (identity) {
-      captureButton.textContent = identity.kind === 'douban' ? '加入阅读／观影' : '录入设备／衣柜';
-      document.getElementById('platform-badge').textContent = identity.kind === 'douban' ? '豆瓣' : identity.platform === 'jd' ? '京东' : '淘宝';
-    }
-    bvid = url?.origin === 'https://www.bilibili.com' && extractBvid(url.pathname);
-    if (bvid) {
-      document.getElementById('video-label').textContent = '当前视频';
-      const title = tab.title?.replace(/_哔哩哔哩_bilibili$/, '').trim() || '哔哩哔哩视频';
-      document.getElementById('video-title').textContent = title;
-      document.getElementById('video-title').title = title;
-      document.getElementById('video-meta').textContent = `${bvid} · 第 ${extractPart(tab.url)} P`;
-      void loadVideo();
-      document.querySelector('.capture-section').hidden = true;
-      setStatus(result.configured ? '' : '请先连接 AIO Life');
-    } else {
-      document.getElementById('video-title').textContent = identity ? (tab.title || '当前页面') : '打开需要收藏或录入的页面';
-      document.getElementById('video-meta').textContent = identity ? url.hostname : '支持豆瓣、京东／淘宝订单、B 站视频';
-      document.querySelector('.tag-section').hidden = true;
-      document.querySelector('.capture-section').hidden = !identity;
-      setStatus(result.configured ? '' : '请先连接 AIO Life');
-    }
+    setStatus(result.configured ? '' : '请在右上角连接 AIO Life');
     if (result.autoLogin && !result.configured) void connect();
   } catch {
-    document.getElementById('video-title').textContent = '暂时无法读取页面';
-    document.getElementById('video-meta').textContent = '请关闭插件面板后重新打开';
+    videoState.textContent = '';
     setStatus('初始化失败，请重新打开插件', 'error');
   }
 
   captureButton.addEventListener('click', async () => {
-    if (connection?.webLogin && !connection.configured) return connect();
+    if (!connection?.configured) {
+      if (connection?.webLogin) return connect();
+      setSettingsOpen(true);
+      authInput.focus();
+      return setStatus('请先配置 Token');
+    }
     captureButton.disabled = true;
     setStatus('正在读取页面…', 'loading');
     try {

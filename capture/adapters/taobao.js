@@ -30,10 +30,9 @@
     if (identity?.productId) return product(doc, identity);
     const result = A.order(doc, url, 'taobao', ['.trade-order-detail-order-info',
       '[data-sub-order-id]', '[data-suborderid]', '.order-item', '.item-list .item', 'table tbody tr', '[class*="suborder"]', '[class*="orderItem"]']);
-    const {draft, warnings} = result;
+    const {draft} = result;
     if (draft.items.length === 1 && draft.paidAmount && !draft.items[0].paidAmount && ['completed', 'paid'].includes(draft.orderStatus)) {
       draft.items[0].paidAmount = draft.paidAmount;
-      warnings.push('只识别到一行商品，已填入整单实付，请核对数量和金额。');
     }
     return result;
   };

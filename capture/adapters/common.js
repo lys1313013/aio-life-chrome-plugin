@@ -74,7 +74,7 @@
     });
     if (!items.length) warnings.push('未识别到商品明细。请确认打开的是订单详情页；可手动添加，不能使用商品标价代替实付。');
     if (items.some(item => !item.quantity)) warnings.push('部分商品数量未识别，请逐行确认。');
-    if (!['paid', 'completed'].includes(draft.orderStatus)) warnings.push('订单未确认已支付，或包含退款／预售／合并支付；请核对实际购买金额及物品是否需要加入设备／衣柜。');
+    if (!['paid', 'completed'].includes(draft.orderStatus)) warnings.push('订单未确认已支付，或包含退款／预售／合并支付；请核对实际购买金额和需要录入的物品。');
     return {kind: 'purchase', draft, warnings, adapterVersion: `${platform}-1`};
   }
   root.AioAdapters = {text, first, body, label, amount, date, image, status, order};

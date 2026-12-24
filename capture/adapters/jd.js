@@ -17,7 +17,6 @@
     if (['paid', 'completed'].includes(draft.orderStatus)) result.warnings = result.warnings.filter(value => !value.startsWith('订单未确认已支付'));
     if (draft.items.length === 1 && draft.paidAmount && !draft.items[0].paidAmount) {
       draft.items[0].paidAmount = draft.paidAmount;
-      result.warnings.push('该订单只有一行商品，行实付使用整单实付（含运费／优惠）；请确认。');
     }
     return result;
   };

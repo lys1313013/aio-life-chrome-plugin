@@ -5,7 +5,8 @@ test('JD observed DOM selectors: paid differs from price; completed footer is no
   const url='https://details.jd.com/normal/item.action?orderid=12345678901234&PassKey=DO-NOT-RETAIN';const r=A.jd(doc('jd-order.html',url),url);
   assert.equal(r.draft.orderNo,'12345678901234');assert.equal(r.draft.paidAmount,'189.04');assert.equal(r.draft.orderStatus,'completed');assert.equal(r.draft.paidAt,'2026-10-20 18:31:00');assert.equal(r.draft.orderedAt,'2026-10-20 18:30:15');
   assert.equal(r.draft.items[0].quantity,1);assert.equal(r.draft.items[0].paidAmount,'189.04');assert.match(r.draft.items[0].sourceItemId,/^sku:100000001/);assert.equal(r.draft.items[0].imageUrl,'https://img10.360buyimg.com/test.png');
-  assert(!JSON.stringify(r).includes('DO-NOT-RETAIN'));assert(!r.warnings.some(w=>w.includes('未确认已支付')));
+  assert(!JSON.stringify(r).includes('DO-NOT-RETAIN'));
+  assert.deepEqual(r.warnings, []);
 });
 test('duplicate SKU/spec rows remain separate stable order lines, never merge quantities',()=>{
   const url='https://details.jd.com/normal/item.action?orderid=12345678901234';const d=doc('jd-order.html',url);const row=d.querySelector('tr');row.parentElement.append(row.cloneNode(true));const r=A.jd(d,url);
@@ -22,6 +23,8 @@ test('Douban captures source metadata but never public rating as personal rating
 test('missing quantities/prices stay missing; unpaid is not mistaken for purchase',()=>{
   const url='https://trade.taobao.com/trade/detail/order.htm?bizOrderId=12345678';const d=new JSDOM('<body><div class="order-status">待付款</div><div data-sub-order-id="x"><a href="https://item.taobao.com/item.htm?id=123">测试商品</a><span>¥999</span></div><div>应付总额：999</div></body>',{url}).window.document;
   const r=A.taobao(d,url);assert.equal(r.draft.orderStatus,'unpaid');assert.equal(r.draft.paidAmount,undefined);assert.equal(r.draft.items[0].quantity,null);assert.equal(r.draft.items[0].paidAmount,undefined);
+  assert(r.warnings.some(w => w.includes('数量未识别')));
+  assert(r.warnings.some(w => w.includes('未确认已支付')));
 });
 test('Taobao standard biz_order_id query fallback is retained without unrelated query secrets',()=>{
  const url='https://trade.taobao.com/trade/detail/trade_item_detail.htm?biz_order_id=8888888888888888888&token=PRIVATE';
@@ -47,6 +50,7 @@ test('Tmall order uses the mobile title link, CSS thumbnail and actual payment o
   const d = doc('tmall-detail.html', url);
   const r = A.taobao(d, url);
   assert.equal(r.draft.items.length, 1);
+  assert.deepEqual(r.warnings, []);
   assert.deepEqual(r.draft.items[0], {sourceItemId:'sku:90071992547409939|spec:蓝色;S|row:1',
     sku:'90071992547409939', title:'测试短袖', spec:'蓝色;S', quantity:1, paidAmount:'59.00',
     imageUrl:'https://img.alicdn.com/imgextra/example.jpg'});

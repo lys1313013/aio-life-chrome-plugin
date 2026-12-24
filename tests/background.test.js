@@ -54,7 +54,7 @@ test('JD images prefer the matching rendered product tab and report inaccessible
 });
 
 for (const [kind,expected] of [
- ['device','device_cover'], ['wardrobe_item','wardrobe_item_cover'], ['read','read_cover'], ['movie','movie_cover']
+ ['device','device_cover'], ['wardrobe_item','wardrobe_item_cover'], ['household_item','household_item_cover'], ['read','read_cover'], ['movie','movie_cover']
 ]) test(`${kind} uploads use the matching cover type and return the UUID unchanged`, async () => {
  const w=worker(async (url, options)=>{
   if (url.startsWith('data:')) return new Response(new Uint8Array([255,216,255]),{headers:{'content-type':'image/jpeg'}});
@@ -182,6 +182,40 @@ test('saved wardrobe only submits edits and can clear a category without replayi
  assert.equal(result.success,true);assert.equal(result.data.name,'updated shirt');assert.equal(result.data.categoryId,null);
  assert.deepEqual(result.data.season,['春','秋']);
 });
+test('household edits use a complete replacement, keeping unrelated current values and typed zero', async () => {
+  const current = {
+    id:'9007199254740993123', typeId:'9007199254740993124', name:'牙刷', fileId:coverId, typeName:'口腔护理 / 牙刷',
+    status:1, brand:'测试', spec:'单支', color:'蓝色', startDate:'2026-11-05', endDate:null, expiryDate:'2027-12-25',
+    afterOpenMonths:6, replacementDays:60, location:'浴室', remark:'来自其他页面的更新', effectiveExpiryDate:'2027-05-05',
+    purchaseDate:'2026-11-01', purchasePrice:0, purchasePlace:'测试店铺', replacementDate:'2027-01-04',
+  };
+  const writes = [];
+  const w = await savedAssetWorker('household', async (url, options) => {
+    assert.match(url, /\/household\/items\/9007199254740993123$/);
+    if (options.method === 'PUT') {
+      const body = JSON.parse(options.body);
+      writes.push(body);
+      Object.assign(current, body);
+    }
+    return new Response(JSON.stringify({code:0, data:current}));
+  });
+  const {id, typeName, effectiveExpiryDate, replacementDate, ...form} = current;
+  const result = await w.send({...w.message, base:{name:current.name, status:'1', replacementDays:'60', afterOpenMonths:'6'},
+    changes:{name:'备用牙刷', status:'0', replacementDays:'90', afterOpenMonths:''}});
+  assert.equal(result.success, true, result.error);
+  assert.deepEqual(writes, [{...form, name:'备用牙刷', status:0, replacementDays:90, afterOpenMonths:null}]);
+  const cleared = await w.send({...w.message, base:{typeId:current.typeId, fileId:coverId}, changes:{typeId:'', fileId:''}});
+  assert.equal(cleared.success, true, cleared.error);
+  assert.equal(writes[1].fileId, null);
+  assert.equal(writes[1].typeId, null);
+  assert.equal(writes[1].status, 0);
+  for (const changes of [{status:'4'}, {status:''}, {typeId:'abc'}, {replacementDays:'36526'}, {purchasePrice:'10'}, {categoryId:'1'}]) {
+    const attempt = await w.send({...w.message, base:current, changes});
+    assert.equal(attempt.success, false);
+  }
+  assert.equal(writes.length, 2);
+});
+
 test('saved asset rejects stale edits, mismatched server IDs, unsafe fields and account changes',async()=>{
  let gets=0,puts=0;
  const w=await savedAssetWorker('device',async(url,options)=>{if(options.method==='PUT')puts++;else gets++;return new Response(JSON.stringify({code:0,data:{id:'9007199254740993123',name:'changed elsewhere'}}));});
@@ -204,17 +238,39 @@ test('capture handoff is one-time memory only, old drafts are purged without del
  let opened;
  w.ctx.chrome.tabs.create=async options=>{opened=options.url;return {id:1};};
  const capture={kind:'purchase',sourceKey:'jd:123',draft:{items:[{title:'private item'}]},warnings:[]};
- const first=await w.send({type:'CAPTURE_OPEN',capture});assert.equal(first.success,true);
+ const first=await w.send({type:'CAPTURE_OPEN',capture,assetKind:'device'});assert.equal(first.success,true);
  assert(!Object.keys(w.storage).some(key=>key.startsWith('capture:')));assert.equal(w.storage.doubanAutoEnabled,true);assert(w.storage.authToken);
  assert(!opened.includes('private'));assert.equal(new URL(opened).searchParams.get('transfer'),first.data.id);
  const taken=await w.send({type:'CAPTURE_TAKE',id:first.data.id});assert.equal(taken.data.draft.items[0].title,'private item');
+ assert.equal(taken.data.assetKind,'device');
  assert.equal((await w.send({type:'CAPTURE_TAKE',id:first.data.id})).success,false);
- const second=await w.send({type:'CAPTURE_OPEN',capture});assert.notEqual(first.data.id,second.data.id);
+ const second=await w.send({type:'CAPTURE_OPEN',capture,assetKind:'wardrobe'});assert.notEqual(first.data.id,second.data.id);
  w.storage.authToken='CHANGED-TEST-ACCOUNT';assert.equal((await w.send({type:'CAPTURE_TAKE',id:second.data.id})).success,false);
+});
+test('purchase transfers require a toolbar destination and keep simultaneous captures independent', async () => {
+ const w=worker(async()=>{throw new Error('No network expected');});
+ const opened=[];
+ w.ctx.chrome.tabs.create=async options=>opened.push(options.url);
+ const capture={kind:'purchase',sourceKey:'taobao:123',draft:{items:[]},product:{images:[]}};
+ for(const assetKind of [undefined,'none','other','constructor','__proto__',['household']]){
+  const response=await w.send({type:'CAPTURE_OPEN',capture,assetKind});
+  assert.equal(response.success,false);assert.match(response.error,/录入入口/);
+ }
+ assert.equal(opened.length,0);
+ const device=await w.send({type:'CAPTURE_OPEN',capture,assetKind:'device'});
+ const wardrobe=await w.send({type:'CAPTURE_OPEN',capture,assetKind:'wardrobe'});
+ const household=await w.send({type:'CAPTURE_OPEN',capture,assetKind:'household'});
+ assert.equal(opened.length,3);
+ for(const [result,kind] of [[wardrobe,'wardrobe'],[household,'household'],[device,'device']]){
+  const taken=await w.send({type:'CAPTURE_TAKE',id:result.data.id});
+  assert.equal(taken.data.assetKind,kind);
+  assert.equal(taken.data.draft.assetKind,undefined);
+  assert.deepEqual(taken.data.product,capture.product);
+ }
 });
 test('capture handoff expiry never restores a previous result',async()=>{
  const w=worker(async()=>{});w.ctx.chrome.tabs.create=async()=>({id:1});
- const opened=await w.send({type:'CAPTURE_OPEN',capture:{kind:'purchase',sourceKey:'jd:123',draft:{items:[]}}});
+ const opened=await w.send({type:'CAPTURE_OPEN',assetKind:'device',capture:{kind:'purchase',sourceKey:'jd:123',draft:{items:[]}}});
  vm.runInContext('for (const transfer of captureTransfers.values()) transfer.expiresAt = 0',w.ctx);
  assert.equal((await w.send({type:'CAPTURE_TAKE',id:opened.data.id})).success,false);
 });

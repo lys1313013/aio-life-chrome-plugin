@@ -1,6 +1,7 @@
-/* The editor owns one category request, shared across all garments on this page. */
-function createWardrobeCategoryField(el, fetchTree, onChange) {
+/* Each type shares one category tree across its own units, including mixed saved orders. */
+function createCategoryField(el, config, onChange) {
   'use strict';
+  const {key, title, fetchTree, preview} = config;
   let request, catalog;
   function readTree(rows) {
     const byId = new Map();
@@ -8,15 +9,15 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
       if (typeof row?.id !== 'string' || !/^\d+$/.test(row.id) || byId.has(row.id) ||
           typeof row.name !== 'string' || !row.name.trim() ||
           (row.children != null && (!Array.isArray(row.children) || (parent && row.children.length)))) {
-        throw new Error('衣物分类数据异常');
+        throw new Error(title + '数据异常');
       }
       const path = parent ? parent.name + ' / ' + row.name : row.name;
       const item = {id: row.id, name: row.name, path, group: parent?.id || row.id,
-        image: wardrobePreview(row, !parent)};
+        image: preview?.(row, !parent)};
       byId.set(item.id, item);
       return item;
     }
-    if (!Array.isArray(rows)) throw new Error('衣物分类数据异常');
+    if (!Array.isArray(rows)) throw new Error(title + '数据异常');
     const groups = rows.map(row => {
       const root = read(row);
       return {root, children: (row.children || []).map(child => read(child, root))};
@@ -26,8 +27,8 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
   function load() {
     if (!request) request = fetchTree().then(readTree).then(tree => {
       catalog = tree;
-      // A retry can restore the labels of several saved garments at once.
-      document.querySelectorAll('.category-trigger').forEach(updateLabel);
+      // A retry can restore the labels of several saved items at once.
+      document.querySelectorAll(`.category-trigger[data-field="${key}"]`).forEach(updateLabel);
       return tree;
     }).catch(error => { request = null; throw error; });
     return request;
@@ -38,22 +39,22 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
     const item = catalog?.byId.get(id);
     const label = item?.path || (id ? (catalog ? '原分类已不可用' : '原分类待加载') : '未分类');
     button.replaceChildren(...[icon(item), el('span', {}, label)].filter(Boolean));
-    button.setAttribute('aria-label', '衣物分类，' + label);
+    button.setAttribute('aria-label', title + '，' + label);
   }
   function open(trigger, target) {
-    const dialog = el('dialog', {class: 'category-dialog', 'aria-label': '选择衣物分类'});
+    const dialog = el('dialog', {class: 'category-dialog', 'aria-label': '选择' + title});
     const search = el('input', {type: 'search', placeholder: '搜索分类', 'aria-label': '搜索分类', disabled: true});
     const body = el('div', {class: 'category-body'});
     const current = el('span', {class: 'category-current'});
     function select(id) {
       if (!trigger.isConnected) return dialog.close();
-      target.categoryId = target.categoryId === id ? '' : id;
-      trigger.value = target.categoryId;
+      target[key] = target[key] === id ? '' : id;
+      trigger.value = target[key];
       updateLabel(trigger);
       onChange();
       dialog.close();
     }
-    dialog.append(el('header', {}, el('h2', {}, '衣物分类'), current,
+    dialog.append(el('header', {}, el('h2', {}, title), current,
       el('button', {type: 'button', class: 'category-close', 'aria-label': '关闭分类选择', onclick: () => dialog.close()}, '×')),
       el('div', {class: 'category-controls'}, search,
         el('button', {type: 'button', class: 'quiet', onclick: () => select('')}, '未分类')), body);
@@ -69,7 +70,7 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
 
     function choice(item, heading, fullPath = false) {
       const button = el('button', {type: 'button', class: heading ? 'category-root' : 'category-choice',
-        'aria-label': item.path, 'aria-pressed': String(item.id === target.categoryId), onclick: () => select(item.id)},
+        'aria-label': item.path, 'aria-pressed': String(item.id === target[key]), onclick: () => select(item.id)},
         icon(item), el('span', {}, fullPath ? item.path : item.name));
       if (heading) button.append(el('small', {}, '仅选此类'));
       if (fullPath || item.name.length > 8) button.classList.add('category-long');
@@ -78,11 +79,11 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
     function show() {
       const query = search.value.trim().toLowerCase();
       const {groups, byId} = catalog;
-      const selected = byId.get(target.categoryId);
-      current.textContent = selected?.path || (target.categoryId ? '原分类已不可用' : '未分类');
+      const selected = byId.get(target[key]);
+      current.textContent = selected?.path || (target[key] ? '原分类已不可用' : '未分类');
       const flat = groups.every(group => !group.children.length);
       const browsing = !query && !flat && groups.length > 1;
-      const nav = el('nav', {'aria-label': '衣物分类导航'});
+      const nav = el('nav', {'aria-label': title + '导航'});
       const list = el('div', {class: 'category-list' + (flat ? ' category-grid' : '')});
       body.replaceChildren(list);
       if (browsing) body.prepend(nav);
@@ -128,7 +129,7 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
       });
     }
     async function populate() {
-      body.replaceChildren(el('p', {role: 'status'}, '正在读取衣物分类…'));
+      body.replaceChildren(el('p', {role: 'status'}, '正在读取' + title + '…'));
       try {
         await load();
         if (!dialog.open) return;
@@ -138,7 +139,7 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
       } catch (error) {
         if (!dialog.open) return;
         const detail = /插件没有此接口权限|不支持的接口/.test(error.message)
-          ? '当前服务未开放插件读取衣物分类的权限，请更新后端和插件。' : error.message;
+          ? '当前服务未开放插件读取' + title + '的权限，请更新后端和插件。' : error.message;
         body.replaceChildren(el('div', {class: 'category-error'}, el('p', {role: 'alert'}, '分类加载失败，' + detail),
           el('button', {type: 'button', onclick: populate}, '重试')));
       }
@@ -147,13 +148,13 @@ function createWardrobeCategoryField(el, fetchTree, onChange) {
     populate();
   }
   return target => {
-    const trigger = el('button', {type: 'button', class: 'category-trigger', value: target.categoryId || '',
+    const trigger = el('button', {type: 'button', class: 'category-trigger', value: target[key] || '',
       'aria-haspopup': 'dialog', onclick: () => open(trigger, target)});
-    trigger.dataset.field = 'categoryId';
+    trigger.dataset.field = key;
     updateLabel(trigger);
-    if (target.categoryId && !catalog) load().catch(() => {
+    if (target[key] && !catalog) load().catch(() => {
       if (trigger.isConnected) trigger.textContent = '原分类加载失败，点击重试';
     });
-    return el('div', {class: 'field'}, el('span', {}, '衣物分类'), trigger);
+    return el('div', {class: 'field'}, el('span', {}, title), trigger);
   };
 }

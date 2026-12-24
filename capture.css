@@ -32,7 +32,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 .product-heading button { padding: 0; border: none; cursor: zoom-in; }
 .product-heading img { display: block; width: 64px; height: 64px; border-radius: 8px; object-fit: contain; }
 .asset { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 16px; }
+.asset .item-heading { margin-bottom: 12px; }
+.asset .item-heading h3 { margin: 0; }
 .asset > p { margin-bottom: 12px; color: var(--muted); font-size: 12px; }
+.order-id { user-select: all; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .small { color: var(--muted); font-size: 12px; line-height: 1.7; margin: 10px 0; }
 .search { margin-top: 12px; }
 .search-bar { display: flex; gap: 8px; margin-bottom: 8px; }

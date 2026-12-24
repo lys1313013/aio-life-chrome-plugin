@@ -2,9 +2,40 @@
 (function (root) {
   'use strict';
   // Bump when the editor and background handoff contract changes.
-  const HANDOFF_PROTOCOL = 'memory-transfer-v2';
+  const HANDOFF_PROTOCOL = 'memory-transfer-v3';
   function assertHandoffProtocol(config) {
     if (config?.handoffProtocol !== HANDOFF_PROTOCOL) throw new Error('插件页面与后台版本不一致，请到 chrome://extensions 重新加载 AIO Life，再回到来源页面重新采集。');
+  }
+  // One purchase entry determines the editor, attachment purpose and saved record route.
+  const assetTypes = {
+    device: {
+      label: '设备', action: '加入设备', cover: 'device', api: '/device', web: '/my-hub/device?id=',
+      fields: ['name', 'type', 'status', 'remark', 'fileId'],
+    },
+    wardrobe: {
+      label: '衣物', action: '加入衣橱', cover: 'wardrobe_item', api: '/wardrobe/items', web: '/wardrobe?id=',
+      fields: ['name', 'categoryId', 'brand', 'color', 'size', 'remark', 'fileId'],
+    },
+    household: {
+      label: '生活用品', action: '加入生活用品', cover: 'household_item', api: '/household/items', web: '/household?edit=',
+      fields: ['name', 'typeId', 'brand', 'color', 'location', 'status', 'startDate', 'endDate', 'expiryDate',
+        'afterOpenMonths', 'replacementDays', 'remark', 'fileId'],
+    },
+  };
+  function isAssetKind(kind) {
+    return typeof kind === 'string' && Object.hasOwn(assetTypes, kind);
+  }
+  function assertAssetKind(kind) {
+    if (!isAssetKind(kind)) throw new Error('录入入口无效，请回到来源页面重新打开插件');
+  }
+  // Household IDs stay strings. Status and use periods must be JSON integers, including status zero.
+  function householdNumbers(fields) {
+    for (const [key, min, max] of [['status', 0, 3], ['afterOpenMonths', 1, 1200], ['replacementDays', 1, 36525]]) {
+      if (!Object.hasOwn(fields, key) || (fields[key] == null && key !== 'status')) continue;
+      const value = Number(fields[key]);
+      if (!/^\d+$/.test(String(fields[key])) || !Number.isInteger(value) || value < min || value > max) throw new Error('请核对生活用品的状态和使用周期');
+      fields[key] = value;
+    }
   }
   function taobaoProduct(value) {
     let url; try { url = new URL(value); } catch { return; }
@@ -66,10 +97,12 @@
       keys.add(item.sourceItemId);
       if (!item.title?.trim()) throw new Error('请填写商品名称');
       if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 100) throw new Error('商品数量必须为 1～100 的整数');
-      money(item.paidAmount);
     }
-    if (order.items.reduce((sum, item) => sum + cents(item.paidAmount), 0n) !== cents(order.paidAmount)) throw new Error('各商品行实付合计须等于订单实付（请计入优惠、运费分摊）');
+    const total = cents(order.paidAmount);
+    if (order.items.length > 1 && order.items.reduce((sum, item) => sum + cents(item.paidAmount), 0n) !== total) {
+      throw new Error('各商品行实付合计须等于订单实付（请计入优惠、运费分摊）');
+    }
   }
-  root.AioCapture = {HANDOFF_PROTOCOL, assertHandoffProtocol, identify, taobaoProduct, money, cents, fromCents, allocate, stableJSON, submission, validateOrder};
+  root.AioCapture = {HANDOFF_PROTOCOL, assertHandoffProtocol, isAssetKind, assertAssetKind, assetTypes, householdNumbers, identify, taobaoProduct, money, cents, fromCents, allocate, stableJSON, submission, validateOrder};
   if (typeof module !== 'undefined') module.exports = root.AioCapture;
 })(globalThis);

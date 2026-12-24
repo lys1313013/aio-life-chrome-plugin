@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const C = AioCapture;
 let state, config, busy = false, options = {};
 const productImages = new Map();
+const HOUSEHOLD_UNAVAILABLE = '当前服务暂不支持加入生活用品，请更新后端后重新打开。';
 const PRODUCT_UNAVAILABLE = '当前服务暂不支持无订单录入，请更新后端或从订单详情页采集。';
 // Key selections by the draft or individual asset, never by a DOM node or row index.
 const pendingCovers = new WeakMap();
@@ -41,12 +42,12 @@ function stateFromLocation() {
   if (params.has('pending')) throw new Error('上次提交结果尚未确认，请先到 AIO Life 核实；不会自动重新提交。');
   if (params.has('asset')) {
     const assets = params.getAll('asset').map(value => {
-      const match = /^(device|wardrobe):(\d{1,30})$/.exec(value);
-      if (!match) throw new Error('物品链接无效');
+      const match = /^([a-z]+):(\d{1,30})$/.exec(value);
+      if (!match || !C.isAssetKind(match[1])) throw new Error('物品链接无效');
       return {kind: match[1], id: match[2]};
     });
     if (assets.length > 500) throw new Error('物品数量超出限制');
-    return {kind: 'purchase', scope: params.get('scope'), draft: {items: []}, assetChoices: [], warnings: [], result: {assets}};
+    return {kind: 'purchase', scope: params.get('scope'), draft: {items: []}, assetDrafts: [], warnings: [], result: {assets}};
   }
   if (params.has('source')) {
     const identity = C.identify(params.get('source'));
@@ -58,16 +59,23 @@ function stateFromLocation() {
 function editingSaved() { return state.kind === 'purchase' && Boolean(state.result) && Array.isArray(state.assetEdits); }
 function change() { if (editingSaved()) { updateSaveState(); return; } if (state.kind === 'purchase' && state.result) return; state.result = null; $('result').hidden = true; updateSaveState(); }
 function setBusy(value, label) { busy = value; $('preview').disabled = value; $('commit').disabled = value || !state.preview; $('capture-form').setAttribute('aria-busy', String(value)); $('editor').inert = value || Boolean(state.kind === 'purchase' && (state.result || state.uncertain)); if (label) message(label); updateSaveState(); }
+function purchaseUnavailable() {
+  if (state.kind !== 'purchase' || state.result) return '';
+  if (!state.product && !state.draft.orderNo?.trim()) return '未识别到订单 ID，请等待订单详情页加载完成后重新采集。';
+  if (state.assetKind === 'household' && options.householdCapture !== true) return HOUSEHOLD_UNAVAILABLE;
+  if (state.product && options.taobaoProductCapture !== true) return PRODUCT_UNAVAILABLE;
+  return '';
+}
 function updateSaveState() {
   if (!state) return;
   let valid = Boolean(state.preview) && sourcePendingUrl === undefined;
   try { valid = valid && state.previewFingerprint === C.stableJSON(previewRequest()); } catch { valid = false; }
   const saved = state.kind === 'purchase' && Boolean(state.result);
   const hasExisting = Boolean(state.existingAssets?.length);
-  $('remaining-assets').hidden = !saved || !state.draft.items.some(item => Array.from({length: Number(item.quantity) || 0}, (_, i) => i + 1).some(unit => !existingAsset(item, unit)));
+  $('remaining-assets').hidden = !saved || !remainingAssetCount({includeSkipped: true});
   $('remaining-assets').disabled = busy;
   $('edit-saved').hidden = !saved && !hasExisting;
-  $('edit-saved').disabled = busy;
+  $('edit-saved').disabled = busy || Boolean(state.uncertain);
   $('edit-saved').textContent = !saved && hasExisting ? '查看已保存物品' : editingSaved() ? '重新读取物品' : '重试读取物品';
   if (editingSaved()) {
     $('editor').inert = busy;
@@ -78,15 +86,28 @@ function updateSaveState() {
     return;
   }
   $('editor').inert = busy || saved || Boolean(state.uncertain);
-  $('commit').disabled = busy || saved || (state.kind === 'douban' && !valid) || Boolean(state.product && options.taobaoProductCapture !== true);
+  $('commit').disabled = busy || saved || (state.kind === 'douban' && !valid) || Boolean(purchaseUnavailable());
   $('preview').disabled = busy || saved || Boolean(state.uncertain);
   $('commit').textContent = saved ? '已保存' : state.uncertain ? '核实后按原请求重试' : '确认保存';
-  $('save-hint').textContent = state.kind === 'purchase' ? saved ? '物品已保存，读取当前信息后即可继续修改。' : state.uncertain ? '上次提交结果不确定，请先到设备／衣柜核实。只在确认需要重试时使用原请求，超过 24 小时不要重试。' : '' : valid ? '' : '修改后请重新预览。';
+  const hint = $('save-hint');
+  if (state.kind === 'douban') hint.textContent = valid ? '' : '修改后请重新预览。';
+  else if (saved) hint.textContent = '物品已保存，读取当前信息后即可继续修改。';
+  else if (state.uncertain) hint.textContent = '上次提交结果不确定，请先到 AIO Life 核实。只在确认需要重试时使用原请求，超过 24 小时不要重试。';
+  else if (multipleUnits() || state.assetDrafts[0]?.[0]?.skipped) {
+    const count = remainingAssetCount();
+    hint.textContent = count ? `本次${C.assetTypes[state.assetKind].action} ${count} 件` : '请至少保留一件尚未加入的商品';
+    if (!count) $('commit').disabled = true;
+  } else hint.textContent = '';
 }
-const wardrobeCategoryField = createWardrobeCategoryField(el, () => api('/wardrobe/categories'), change);
+const wardrobeCategoryField = createCategoryField(el, {
+  key: 'categoryId', title: '衣物分类', fetchTree: () => api('/wardrobe/categories'), preview: wardrobePreview,
+}, change);
+const householdCategoryField = createCategoryField(el, {
+  key: 'typeId', title: '生活用品分类', fetchTree: async () => options.householdTypes,
+}, change);
 function optionPairs(name) { return (options[name] || []).map(row => [String(row.id), row.name]); }
-function field(target, key, label, {type = 'text', values, required = false, wide = false, disabled = false, min, max, step, onchange, placeholder} = {}) {
-  const input = values ? el('select', {disabled, required}, values.map(([value, title]) => el('option', {value}, title))) : el(type === 'textarea' ? 'textarea' : 'input', {type: type === 'textarea' ? undefined : type, required, disabled, min, max, step, placeholder});
+function field(target, key, label, {type = 'text', values, required = false, wide = false, min, max, step, onchange, placeholder} = {}) {
+  const input = values ? el('select', {required}, values.map(([value, title]) => el('option', {value}, title))) : el(type === 'textarea' ? 'textarea' : 'input', {type: type === 'textarea' ? undefined : type, required, min, max, step, placeholder});
   input.value = target[key] == null ? '' : String(target[key]); input.dataset.field = key;
   input.addEventListener(values ? 'change' : 'input', () => {
     const progress = key === 'currentProgress' || key === 'totalProgress';
@@ -101,17 +122,16 @@ function panel(title, ...children) { return el('section', {class: 'panel'}, el('
 function fields(...children) { return el('div', {class: 'fields'}, ...children); }
 function warningList(values) { $('warnings').hidden = !values.length; $('warnings').replaceChildren(el('ul', {}, values.map(value => el('li', {}, value)))); }
 function assetLink({kind, id}, label) {
-  const device = kind === 'device';
-  const type = device ? '设备' : kind === 'wardrobe' ? '衣物' : '物品';
+  const type = C.isAssetKind(kind) ? C.assetTypes[kind].label : '物品';
   const text = `${label ?? type} · ${id}`;
-  if ((!device && kind !== 'wardrobe') || typeof id !== 'string' || !/^\d{1,30}$/.test(id)) return text;
+  if (!C.isAssetKind(kind) || typeof id !== 'string' || !/^\d{1,30}$/.test(id)) return text;
   // Use the same Web origin as sign-in. Only the record ID belongs in the hash route.
   let service;
   try { service = new URL(config.base); } catch { return text; }
   if (!['https:', 'http:'].includes(service.protocol)) return text;
-  const path = device ? '/my-hub/device' : '/wardrobe';
+  const path = C.assetTypes[kind].web;
   return el('a', {
-    class: 'asset-link', href: `${service.origin}/#${path}?id=${id}`,
+    class: 'asset-link', href: `${service.origin}/#${path}${id}`,
     target: '_blank', rel: 'noopener noreferrer', title: `在新标签页打开 AIO Life ${type}详情`,
   }, text);
 }
@@ -198,7 +218,7 @@ function queueCover(jobs, owner, fields) {
   const cover = pendingCovers.get(owner);
   if (!cover) return;
   const bizType = owner === state ? (C.identify(state.draft.url).mediaType === 'book' ? 'read' : 'movie')
-    : owner.choice === 'device' ? 'device' : 'wardrobe_item';
+    : C.assetTypes[owner.kind ?? state.assetKind].cover;
   jobs.push({owner, cover, bizType, fields});
 }
 function confirmCover(owner) {
@@ -212,7 +232,7 @@ function imageControl(target, imageUrl, existing = false, purchase) {
   const summary = el('p', {class: 'small', role: 'status'}), box = el('div', {class: 'image-control'});
   const allowed = value => { try { const url = new URL(value); return url.protocol === 'https:' && ['doubanio.com', '360buyimg.com', 'alicdn.com', 'taobaocdn.com'].some(host => url.hostname === host || url.hostname.endsWith('.' + host)); } catch { return false; } };
   const image = el('img', {alt: '封面预览', referrerPolicy: 'no-referrer', hidden: true});
-  const owner = purchase?.choice || state;
+  const owner = purchase?.asset || state;
   const gallery = el('div', {class: 'cover-gallery', role: 'group', 'aria-label': '封面候选'});
   function selectedUrl() {
     const cover = pendingCovers.get(owner);
@@ -334,8 +354,11 @@ function previewRequest() {
   for (const key of ['paidAmount', 'freight', 'discount']) { order[key] = C.money(order[key], true); }
   for (const key of ['paidAt', 'orderedAt']) order[key] = normalizeDate(order[key]);
   if (state.product && order.paidAt) order.paidAt += ' 00:00:00';
-  order.items = order.items.map(item => ({...item, quantity: item.quantity == null ? undefined : Number(item.quantity), paidAmount: C.money(item.paidAmount, true)}));
-  if (state.product) order.items[0].paidAmount = order.paidAmount;
+  // A single row always follows the latest order total, even when it represents several units.
+  for (const item of order.items) {
+    item.quantity = item.quantity == null ? undefined : Number(item.quantity);
+    item.paidAmount = order.items.length === 1 ? order.paidAmount : C.money(item.paidAmount, true);
+  }
   return order;
 }
 function doubanEditor() {
@@ -361,6 +384,23 @@ function doubanEditor() {
 function existingAsset(item, unit) {
   return state.existingAssets?.find(asset => asset.sourceItemId === item.sourceItemId && asset.unitIndex === unit);
 }
+function assetCount(item) {
+  return Number.isInteger(item.quantity) ? Math.min(100, Math.max(0, item.quantity)) : 0;
+}
+function multipleUnits() {
+  const items = state.draft.items;
+  return items.length > 1 || items[0]?.quantity > 1;
+}
+function remainingAssetCount({includeSkipped = false} = {}) {
+  let count = 0;
+  state.draft.items.forEach((item, index) => {
+    for (let unit = 1; unit <= assetCount(item); unit++) {
+      if (existingAsset(item, unit)) continue;
+      if (includeSkipped || !state.assetDrafts[index]?.[unit - 1]?.skipped) count++;
+    }
+  });
+  return count;
+}
 async function lookupPurchaseAssets() {
   const {items, orderNo} = state.draft;
   if (state.product || !orderNo?.trim() || !items.length) return;
@@ -373,7 +413,7 @@ async function lookupPurchaseAssets() {
     const response = await api('/capture/purchase/preview', previewRequest());
     state.preview = response;
     state.existingAssets = response.existingAssets || [];
-    if (state.existingAssets.length) {
+    if (state.existingAssets.length && !remainingAssetCount({includeSkipped: true})) {
       state.result = {operation: 'existing', assets: state.existingAssets, existingCount: state.existingAssets.length, createdCount: 0};
       updateLocation();
     }
@@ -381,41 +421,78 @@ async function lookupPurchaseAssets() {
   } catch (error) { message('查询已保存物品失败：' + error.message + '。请核对订单信息后保存，服务器会再次查重。', true); }
   finally { setBusy(false); }
 }
+function newAssetDraft(item) {
+  const fields = {name: item.title};
+  if (state.assetKind === 'household') {
+    fields.status = 0;
+    const product = state.product?.fields;
+    if (product?.brand) fields.brand = product.brand;
+    if (product?.color) fields.color = product.color;
+  }
+  if (state.assetKind === 'wardrobe' && state.draft.platform === 'taobao') {
+    const spec = item.spec?.match(/^([^;；]{1,20}色)[;；]\s*(XXS|XS|S|M|L|XL|XXL|XXXL|均码)$/i);
+    if (spec) { fields.color = spec[1]; fields.size = spec[2]; }
+    if (state.product) Object.assign(fields, state.product.fields);
+  }
+  return {fields};
+}
 function assetsFor(item, index) {
   const parent = el('div');
-  const count = Number.isInteger(Number(item.quantity)) ? Math.min(100, Math.max(0, Number(item.quantity))) : 0;
-  state.assetChoices[index] ||= [];
+  const count = assetCount(item);
+  state.assetDrafts[index] ||= [];
   for (let unit = 1; unit <= count; unit++) {
-    const wrapper = el('div', {class: 'asset'});
     const existing = existingAsset(item, unit);
     if (existing) {
-      parent.append(el('p', {class: 'small'}, `第 ${unit} 件已录入`, assetLink(existing, existing.kind === 'device' ? '设备' : '衣柜')));
+      parent.append(el('p', {class: 'small'}, `第 ${unit} 件已加入`, assetLink(existing, existing.kind === 'wardrobe' ? '衣橱' : undefined)));
       continue;
     }
-    const choice = state.assetChoices[index][unit - 1] ||= {choice: 'none', fields: {name: item.title}};
-    const detail = el('div');
-    function renderDetails() {
-      detail.replaceChildren();
-      if (choice.choice === 'none') return;
-      const kind = choice.choice;
-      const f = choice.fields ||= {name: item.title};
-      if (!f.name) f.name = item.title;
-      if (kind === 'wardrobe' && state.draft.platform === 'taobao' && !choice.wardrobeInitialized) {
-        const spec = item.spec?.match(/^([^;；]{1,20}色)[;；]\s*(XXS|XS|S|M|L|XL|XXL|XXXL|均码)$/i);
-        if (spec) { f.color = spec[1]; f.size = spec[2]; }
-        if (state.product) Object.assign(f, state.product.fields);
-        choice.wardrobeInitialized = true;
-      }
-      const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
-      if (kind === 'device') grid.append(field(f, 'type', '设备类型', {values: [['', '未分类'], ...optionPairs('deviceTypes')]}), field(f, 'status', '设备状态', {values: [['', '未设置'], ...optionPairs('deviceStatuses')]}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
-      else grid.append(wardrobeCategoryField(f), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
-      grid.append(imageControl(f, item.imageUrl, false, {item, choice}));
-      detail.append(grid);
+    const asset = state.assetDrafts[index][unit - 1] ||= newAssetDraft(item);
+    const wrapper = el('div', {class: 'asset'});
+    function showFields() {
+      if (asset.skipped) return;
+      const grid = assetFields(state.assetKind, asset.fields);
+      const name = grid.querySelector('[data-field="name"]');
+      name.dataset.unit = unit;
+      name.addEventListener('input', () => { asset.renamed = true; }, {once: true});
+      grid.append(imageControl(asset.fields, item.imageUrl, false, {item, asset}));
+      wrapper.append(grid);
     }
-    wrapper.append(field(choice, 'choice', `第 ${unit} 件 · 保存为`, {values: [['none', '暂不录入'], ['device', '创建设备'], ['wardrobe', '加入衣柜']], onchange: () => { delete choice.id; renderDetails(); }}), detail);
-    renderDetails(); parent.append(wrapper);
+    if (multipleUnits() || asset.skipped) {
+      const heading = el('h3');
+      const toggle = el('button', {type: 'button', class: 'quiet'});
+      function updateHeading() {
+        heading.textContent = `第 ${unit} 件${asset.skipped ? ' · 已跳过' : ''}`;
+        toggle.textContent = asset.skipped ? '加入本件' : '跳过本件';
+        toggle.setAttribute('aria-label', `${toggle.textContent}（商品 ${index + 1} 第 ${unit} 件）`);
+      }
+      toggle.addEventListener('click', () => {
+        asset.skipped = !asset.skipped;
+        wrapper.querySelector('.fields')?.remove();
+        updateHeading();
+        showFields();
+        change();
+      });
+      updateHeading();
+      wrapper.append(el('div', {class: 'item-heading'}, heading, toggle));
+    }
+    showFields();
+    parent.append(wrapper);
   }
   return parent;
+}
+function itemTitleField(item, index) {
+  const title = field(item, 'title', '商品名称', {required: true, wide: true});
+  // Keep skipped units in sync too, but never overwrite individually edited names.
+  title.addEventListener('input', () => {
+    const drafts = state.assetDrafts[index];
+    for (const asset of drafts) {
+      if (asset && !asset.renamed) asset.fields.name = item.title;
+    }
+    for (const name of title.closest('.panel').querySelectorAll('.asset [data-field="name"]')) {
+      name.value = drafts[name.dataset.unit - 1].fields.name;
+    }
+  });
+  return title;
 }
 function skuFromProductLink(platform, value) {
   let url;
@@ -441,40 +518,41 @@ function purchaseEditor() {
   if (state.product) {
     const item = o.items[0];
     const reference = state.product.price ? '商品页显示 ¥' + state.product.price + '，仅供参考。' : '';
-    return [el('section', {class: 'panel'}, productHeading('商品信息', item), fields(
-      field(item, 'title', '商品名称', {required: true, wide: true}),
-      field(item, 'spec', '规格'),
-      field(o, 'shopName', '店铺'),
-      field(o, 'paidAmount', '实付金额（元，可选）'),
-      field(o, 'paidAt', '购买日期（可选）', {type: 'date'})
-    ), el('p', {class: 'small'}, reference + '金额留空时不记录购买价格。'), assetsFor(item, 0))];
+    return [
+      el('section', {class: 'panel'}, productHeading('商品信息', item),
+        fields(itemTitleField(item, 0), field(item, 'spec', '规格', {wide: true})), assetsFor(item, 0)),
+      panel('购买信息', fields(
+        field(o, 'shopName', '店铺', {wide: true}),
+        field(o, 'paidAmount', '实付金额（元，可选）'),
+        field(o, 'paidAt', '购买日期（可选）', {type: 'date'})
+      ), el('p', {class: 'small'}, reference + '金额留空时不记录购买价格。')),
+    ];
   }
-  const basics = fields(
-    field(o, 'orderNo', '订单 ID', {required: true, disabled: Boolean(state.existingAssets?.length)}),
-    field(o, 'shopName', '店铺', {}),
-    field(o, 'paidAmount', '订单实付金额（元）', {required: true, placeholder: '待确认；最多 2 位小数'}),
-    field(o, 'paidAt', '付款时间', {type: 'datetime-local', step: 1}),
-    field(o, 'orderedAt', '下单时间', {type: 'datetime-local', step: 1})
-  );
-  const result = [panel('购买信息', el('p', {class: 'small'}, `${o.platform === 'jd' ? '京东' : '淘宝'}${o.orderNo ? ' · 来源订单 ' + o.orderNo : ''}`), basics, el('p', {class: 'small'}, '购买日期优先使用付款时间，否则使用下单时间。'))];
+  const result = [];
+  const multipleLines = o.items.length > 1;
+  function rowsChanged() {
+    change();
+    render();
+    if ($('messages').textContent.includes('分摊')) message('');
+  }
   o.items.forEach((item, index) => {
     const itemPanel = el('section', {class: 'panel'});
-    itemPanel.append(el('div', {class: 'item-heading'}, productHeading(`商品 ${index + 1}`, item), el('button', {type: 'button', class: 'quiet', onclick: () => { o.items.splice(index, 1); state.assetChoices.splice(index, 1); change(); render(); }}, '移除此行')));
+    itemPanel.append(el('div', {class: 'item-heading'}, productHeading(`商品 ${index + 1}`, item), el('button', {type: 'button', class: 'quiet', onclick: () => { o.items.splice(index, 1); state.assetDrafts.splice(index, 1); rowsChanged(); }}, '移除此行')));
     const assets = el('div');
     const grid = fields(
-      field(item, 'title', '商品名称', {required: true, wide: true}),
+      itemTitleField(item, index),
       field(item, 'spec', '规格', {}),
       field(item, 'quantity', '购买数量', {type: 'number', min: 1, max: 100, step: 1, required: true, onchange: () => assets.replaceChildren(assetsFor(item, index))}),
-      field(item, 'paidAmount', '本行实付（含运费、优惠）', {required: true})
     );
+    if (multipleLines) grid.append(field(item, 'paidAmount', '本行实付（含运费、优惠）', {required: true}));
     if (!item.sku?.trim() || (manualProductLinks.has(item) && !state.existingAssets?.some(asset => asset.sourceItemId === item.sourceItemId))) {
       // Keep pasted URLs and their query parameters out of the order payload.
       if (!manualProductLinks.has(item)) manualProductLinks.set(item, {});
       const link = field(manualProductLinks.get(item), 'productLink', '商品链接', {wide: true, placeholder: '粘贴商品详情页链接', onchange: value => {
         const next = skuFromProductLink(o.platform, value);
         if (next !== item.sku) {
-          for (const choice of state.assetChoices[index] || []) {
-            if (choice && pendingCovers.get(choice)?.url) pendingCovers.delete(choice);
+          for (const asset of state.assetDrafts[index] || []) {
+            if (asset && pendingCovers.get(asset)?.url) pendingCovers.delete(asset);
           }
           item.sku = next;
         }
@@ -484,20 +562,37 @@ function purchaseEditor() {
     }
     assets.append(assetsFor(item, index)); itemPanel.append(grid, assets); result.push(itemPanel);
   });
-  result.push(el('div', {class: 'image-buttons'}, el('button', {type: 'button', onclick: () => { o.items.push({sourceItemId: `local:${crypto.randomUUID()}`, title: '', quantity: 1, paidAmount: ''}); change(); render(); }}, '添加商品行'), el('button', {type: 'button', onclick: () => {
-    try { const allocations = C.allocate(o.paidAmount, o.items.map(item => item.paidAmount || '0')); o.items.forEach((item, index) => item.paidAmount = allocations[index]); change(); render(); message('已按现有行金额比例分摊（无金额时均分）。请核对商品实付后保存。'); } catch (error) { message(error.message, true); }
-  }}, '分摊订单实付到各商品行')));
+  const actions = el('div', {class: 'image-buttons'});
+  actions.append(el('button', {type: 'button', onclick: () => {
+    if (o.items.length === 1) o.items[0].paidAmount = o.paidAmount;
+    o.items.push({sourceItemId: `local:${crypto.randomUUID()}`, title: '', quantity: 1, paidAmount: ''});
+    rowsChanged();
+  }}, '添加商品行'));
+  if (multipleLines) actions.append(el('button', {type: 'button', onclick: () => {
+    try {
+      const allocations = C.allocate(o.paidAmount, o.items.map(item => item.paidAmount || '0'));
+      o.items.forEach((item, index) => item.paidAmount = allocations[index]);
+      change(); render(); message('已按现有行金额比例分摊（无金额时均分）。请核对商品实付后保存。');
+    } catch (error) { message(error.message, true); }
+  }}, '分摊订单实付到各商品行'));
+  result.push(actions);
+  const platform = o.platform === 'jd' ? '京东' : '淘宝';
+  const source = el('p', {class: 'small'}, platform, ' · 订单 ID ', el('span', {class: 'order-id'}, o.orderNo || '未识别'));
+  result.push(panel('购买信息', source, fields(
+    field(o, 'shopName', '店铺'),
+    field(o, 'paidAmount', '订单实付金额（元）', {required: true, placeholder: '待确认；最多 2 位小数'}),
+    field(o, 'paidAt', '付款时间', {type: 'datetime-local', step: 1}),
+    field(o, 'orderedAt', '下单时间', {type: 'datetime-local', step: 1})
+  ), el('p', {class: 'small'}, '购买日期优先使用付款时间，否则使用下单时间。')));
   return result;
 }
-const EDIT_FIELDS = {
-  device: ['name', 'type', 'status', 'remark', 'fileId'],
-  wardrobe: ['name', 'categoryId', 'brand', 'color', 'size', 'remark', 'fileId'],
-};
 function editableAssetFields(kind, value) {
-  return Object.fromEntries(EDIT_FIELDS[kind].map(key => [key, value[key] == null ? '' : String(value[key])]));
+  C.assertAssetKind(kind);
+  return Object.fromEntries(C.assetTypes[kind].fields.map(key => [key, value[key] == null ? '' : String(value[key])]));
 }
 function assetChanges(edit) {
-  return Object.fromEntries(EDIT_FIELDS[edit.kind].filter(key => edit.fields[key] !== edit.base[key]).map(key => [key, edit.fields[key]]));
+  const fields = editableAssetFields(edit.kind, edit.fields);
+  return Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== edit.base[key]));
 }
 function hasAssetChanges(edit) {
   return pendingCovers.has(edit) || Object.keys(assetChanges(edit)).length > 0;
@@ -507,7 +602,10 @@ function assetMessage(type, asset, extra = {}) {
 }
 async function beginAssetEdits() {
   if (busy) return;
-  if (!state.result && state.existingAssets?.length) state.result = {operation: 'existing', assets: state.existingAssets};
+  if (!state.result && state.existingAssets?.length) {
+    state.result = {operation: 'existing', assets: state.existingAssets};
+    updateLocation();
+  }
   if (!state.result) return;
   if (editingSaved() && state.assetEdits.some(hasAssetChanges) && !confirm('重新读取会放弃尚未保存的修改，继续吗？')) return;
   savedReadError = '';
@@ -517,28 +615,50 @@ async function beginAssetEdits() {
       const current = await assetMessage('CAPTURE_ASSET_GET', asset);
       if (!current?.id) throw new Error('物品已删除或无权访问');
       const index = state.draft.items.findIndex(item => item.sourceItemId === asset.sourceItemId);
-      const original = state.assetEdits?.find(edit => edit.id === asset.id && edit.kind === asset.kind) || state.assetChoices[index]?.[asset.unitIndex - 1];
+      const original = state.assetEdits?.find(edit => edit.id === asset.id && edit.kind === asset.kind) || state.assetDrafts[index]?.[asset.unitIndex - 1];
       const fields = editableAssetFields(asset.kind, current);
-      return {...asset, choice: asset.kind, fields, base: structuredClone(fields), coverUrl: original?.fields?.fileId === fields.fileId ? original.coverUrl : ''};
+      return {...asset, fields, base: structuredClone(fields), coverUrl: original?.fields?.fileId === fields.fileId ? original.coverUrl : ''};
     }));
     state.assetEdits = next; render(); message('可以修改物品信息和封面，完成后点击“保存修改”。');
   } catch (error) { savedReadError = '读取物品失败：' + error.message; render(); message(savedReadError, true); }
   finally { setBusy(false); }
 }
+function assetFields(kind, f) {
+  const values = (key, optionName, emptyLabel) => {
+    const pairs = optionPairs(optionName);
+    if (f[key] && !pairs.some(([id]) => id === f[key])) pairs.push([f[key], `当前值（${f[key]}）`]);
+    return [['', emptyLabel], ...pairs];
+  };
+  const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
+  if (kind === 'device') grid.append(field(f, 'type', '设备类型', {values: values('type', 'deviceTypes', '未分类')}), field(f, 'status', '设备状态', {values: values('status', 'deviceStatuses', '未设置')}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
+  else if (kind === 'household') {
+    grid.append(householdCategoryField(f),
+      field(f, 'status', '使用状态', {required: true, values: [[0, '未使用'], [1, '使用中'], [2, '已用完'], [3, '已丢弃']]}),
+      field(f, 'brand', '品牌'), field(f, 'color', '颜色或色号'),
+      field(f, 'location', '存放位置'), field(f, 'expiryDate', '包装到期日', {type: 'date'}),
+      field(f, 'startDate', '开始使用日期', {type: 'date'}), field(f, 'endDate', '结束使用日期', {type: 'date'}),
+      field(f, 'afterOpenMonths', '开封后有效月数', {type: 'number', min: 1, max: 1200, step: 1}),
+      field(f, 'replacementDays', '建议更换天数', {type: 'number', min: 1, max: 36525, step: 1}),
+      field(f, 'remark', '用品备注', {type: 'textarea', wide: true}));
+  } else grid.append(wardrobeCategoryField(f), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
+  return grid;
+}
+function validateHousehold(f) {
+  for (const [key, label, max] of [
+    ['name', '生活用品名称', 100], ['brand', '品牌', 100], ['color', '颜色或色号', 50],
+    ['location', '存放位置', 100], ['remark', '用品备注', 500],
+  ]) {
+    if (f[key]?.trim().length > max) throw new Error(`${label}最多 ${max} 字`);
+  }
+  if (f.startDate && f.endDate && f.endDate < f.startDate) throw new Error('结束日期不能早于开始使用日期');
+}
 function savedAssetsEditor() {
   return state.assetEdits.map((edit, index) => {
     const f = edit.fields;
-    const values = (key, optionName, emptyLabel) => {
-      const pairs = optionPairs(optionName);
-      if (f[key] && !pairs.some(([id]) => id === f[key])) pairs.push([f[key], `当前值（${f[key]}）`]);
-      return [['', emptyLabel], ...pairs];
-    };
-    const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
-    if (edit.kind === 'device') grid.append(field(f, 'type', '设备类型', {values: values('type', 'deviceTypes', '未分类')}), field(f, 'status', '设备状态', {values: values('status', 'deviceStatuses', '未设置')}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
-    else grid.append(wardrobeCategoryField(f), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
+    const grid = assetFields(edit.kind, f);
     const item = state.draft.items.find(item => item.sourceItemId === edit.sourceItemId) || {};
-    grid.append(imageControl(f, item.imageUrl, Boolean(edit.base.fileId), {item, choice: edit}));
-    return panel(`第 ${index + 1} 件 · ${edit.kind === 'device' ? '设备' : '衣物'}`, el('p', {class: 'small'}, assetLink(edit, '已保存物品')), grid);
+    grid.append(imageControl(f, item.imageUrl, Boolean(edit.base.fileId), {item, asset: edit}));
+    return panel(`第 ${index + 1} 件 · ${C.assetTypes[edit.kind].label}`, el('p', {class: 'small'}, assetLink(edit, '已保存物品')), grid);
   });
 }
 async function saveAssetEdits() {
@@ -550,6 +670,7 @@ async function saveAssetEdits() {
   try {
     const jobs = [];
     const updates = edits.map(edit => {
+      if (edit.kind === 'household') validateHousehold(edit.fields);
       const changes = assetChanges(edit);
       queueCover(jobs, edit, changes);
       return {edit, changes};
@@ -571,8 +692,14 @@ async function saveAssetEdits() {
 }
 function render() {
   const saved = state.kind === 'purchase' && Boolean(state.result);
+  const title = state.kind === 'douban' ? '豆瓣书影音 · 入库预览' : saved ? '编辑已保存物品'
+    : `${state.draft.platform === 'jd' ? '京东' : '淘宝'}商品 · ${C.assetTypes[state.assetKind].action}`;
+  $('page-title').textContent = title;
+  document.title = 'AIO Life · ' + title;
   $('editor').replaceChildren(...(editingSaved() ? savedAssetsEditor() : saved ? [panel('已保存物品', el('p', {class: 'small', role: 'status'}, savedReadError || '正在读取物品信息，完成后可直接修改…'))] : state.kind === 'douban' ? doubanEditor() : purchaseEditor()));
-  warningList([...new Set([...(state.warnings || []), ...(state.preview?.warnings || [])])]);
+  const warnings = new Set([...(state.warnings || []), ...(state.preview?.warnings || [])]);
+  // The initial preview can still describe a split after the user removes rows.
+  warningList([...warnings].filter(w => state.kind !== 'purchase' || state.draft.items.length > 1 || !w.includes('分摊')));
   if (state.result) showResult(state.result); updateSaveState();
 }
 async function switchDoubanSource() {
@@ -622,30 +749,37 @@ function commitPayload(jobs) {
     queueCover(jobs, state, fields);
     return {url: state.draft.url, action: state.action || 'create', ...(existing ? {existingId: String(existing.id), version: existing.version} : {}), fields};
   }
+  const unavailable = purchaseUnavailable();
+  if (unavailable) throw new Error(unavailable);
   const order = previewRequest();
   if (state.product) {
     if (!order.items[0].title?.trim()) throw new Error('请填写商品名称');
-    if (options.taobaoProductCapture !== true) throw new Error(PRODUCT_UNAVAILABLE);
   } else {
     C.validateOrder(order);
-    if (!order.orderNo?.trim()) throw new Error('请填写订单 ID');
   }
   const assets = [];
   order.items.forEach((item, index) => {
     for (let unit = 1; unit <= item.quantity; unit++) {
       const existing = existingAsset(item, unit);
       if (existing) { assets.push({sourceItemId: item.sourceItemId, unitIndex: unit, kind: existing.kind, existingId: existing.id}); continue; }
-      const choice = state.assetChoices[index]?.[unit - 1]; if (!choice || choice.choice === 'none') continue;
+      const asset = state.assetDrafts[index]?.[unit - 1];
+      if (asset?.skipped) continue;
       if (!item.sku?.trim()) throw new Error(`请为商品 ${index + 1} 粘贴有效的${order.platform === 'jd' ? '京东' : '淘宝或天猫'}商品详情页链接`);
-      const kind = choice.choice;
-      if (!['device', 'wardrobe'].includes(kind)) throw new Error('请选择设备或衣柜');
-      const fields = Object.fromEntries(EDIT_FIELDS[kind].filter(key => choice.fields[key] !== undefined).map(key => [key, choice.fields[key]]));
-      for (const key of ['categoryId', 'type', 'status']) if (fields[key] === '') delete fields[key];
-      queueCover(jobs, choice, fields);
+      if (!asset?.fields.name?.trim()) throw new Error('请填写物品名称');
+      const kind = state.assetKind;
+      const fields = Object.fromEntries(C.assetTypes[kind].fields.filter(key => asset.fields[key] !== undefined).map(key => [key, asset.fields[key]]));
+      for (const key of ['categoryId', 'type', 'typeId', 'status', 'startDate', 'endDate', 'expiryDate']) {
+        if (fields[key] === '') delete fields[key];
+      }
+      if (kind === 'household') {
+        validateHousehold(fields);
+        C.householdNumbers(fields);
+      }
+      queueCover(jobs, asset, fields);
       assets.push({sourceItemId: item.sourceItemId, unitIndex: unit, kind, fields});
     }
   });
-  if (!assets.some(asset => !asset.existingId)) throw new Error('请至少选择一件尚未录入的商品创建设备或加入衣柜');
+  if (!assets.some(asset => !asset.existingId)) throw new Error('请至少保留一件尚未加入的商品');
   return {order, amountConfirmed: true, assets};
 }
 async function commit(event) {
@@ -659,7 +793,7 @@ async function commit(event) {
     const payload = commitPayload(jobs);
     setBusy(true, '正在保存，请勿重复操作…');
     if (jobs.length) await attachCovers(jobs);
-    if (state.uncertain && state.submission?.fingerprint !== C.stableJSON(payload)) throw new Error('上次结果不确定，不能修改内容后换请求标识重试；请先核实设备／衣柜');
+    if (state.uncertain && state.submission?.fingerprint !== C.stableJSON(payload)) throw new Error('上次结果不确定，不能修改内容后换请求标识重试；请先到 AIO Life 核实');
     state.submission = C.submission(state.submission, payload);
     state.submission.startedAt ||= Date.now();
     if (Date.now() - state.submission.startedAt >= 24 * 60 * 60 * 1000) throw new Error('本次请求已超过 24 小时，请先核实是否已创建物品，不要直接重试。确认后可回到来源页面重新采集');
@@ -676,6 +810,7 @@ async function commit(event) {
       const combined = new Map((state.existingAssets || []).map(asset => [`${asset.kind}:${asset.id}`, asset]));
       for (const asset of result.assets) combined.set(`${asset.kind}:${asset.id}`, asset);
       state.existingAssets = [...combined.values()];
+      for (const asset of state.assetDrafts.flat()) delete asset.skipped;
       const createdCount = result.createdCount ?? (result.operation === 'created' ? result.assets.length : 0);
       state.result = {...result, assets: state.existingAssets, createdCount, existingCount: state.existingAssets.length - createdCount,
         operation: createdCount && state.existingAssets.length > createdCount ? 'mixed' : result.operation};
@@ -706,18 +841,25 @@ async function init() {
       state.fields ||= {...state.draft.metadata, status: 'not_started', currentProgress: 0, remark: ''}; state.fields.type ||= 1;
       state.coverImgUrl ||= state.draft.metadata.coverImgUrl; delete state.fields.coverImgUrl;
     } else {
-      state.assetChoices ||= [];
+      if (!state.result) C.assertAssetKind(state.assetKind);
+      state.assetDrafts ||= [];
       if (state.result) state.existingAssets = state.result.assets;
       const seen = new Set();
       state.draft.items.forEach((item, index) => { if (!item.sourceItemId || seen.has(item.sourceItemId)) item.sourceItemId = `local:${index}:${crypto.randomUUID()}`; seen.add(item.sourceItemId); });
       state.warnings = (state.warnings || []).filter(warning => !/明细标识|账单|支出/.test(warning));
     }
-    $('page-title').textContent = state.kind === 'douban' ? '豆瓣书影音 · 入库预览' : state.result ? '设备／衣柜 · 编辑物品' : `${state.draft.platform === 'jd' ? '京东' : '淘宝'}商品 · 录入设备／衣柜`;
     $('source-description').textContent = '';
     $('preview').hidden = state.kind === 'purchase';
     $('preview').textContent = '预览与查重';
     $('edit-saved').addEventListener('click', beginAssetEdits);
-    $('remaining-assets').addEventListener('click', () => { if (editingSaved() && state.assetEdits.some(hasAssetChanges) && !confirm('切换会放弃尚未保存的修改，继续吗？')) return; state.result = null; delete state.assetEdits; $('result').hidden = true; render(); message('已保存物品不会重复录入，请选择其余商品。'); });
+    $('remaining-assets').addEventListener('click', () => {
+      if (editingSaved() && state.assetEdits.some(hasAssetChanges) && !confirm('切换会放弃尚未保存的修改，继续吗？')) return;
+      state.result = null;
+      delete state.assetEdits;
+      $('result').hidden = true;
+      render();
+      message('已保存物品不会重复加入。');
+    });
     $('preview').addEventListener('click', preview); $('capture-form').addEventListener('submit', commit);
     render();
     if (!config.configured) { message('请先从浏览器工具栏打开插件并连接 AIO Life，然后重新采集。', true); return; }
@@ -726,12 +868,12 @@ async function init() {
       try {
         options = await api('/capture/options');
         render();
-        if (state.product && options.taobaoProductCapture !== true) message(PRODUCT_UNAVAILABLE, true);
-        else message('');
+        const unavailable = purchaseUnavailable();
+        message(unavailable, Boolean(unavailable));
       } catch (error) { message('分类选项加载失败：' + error.message + '。请重新打开采集页面后重试。', true); }
       finally { setBusy(false); }
     }
-    if (state.kind === 'purchase' && !state.result) await lookupPurchaseAssets();
+    if (state.kind === 'purchase' && !state.result && !purchaseUnavailable()) await lookupPurchaseAssets();
     if (state.result) {
       showResult(state.result);
       if (state.kind === 'purchase') await beginAssetEdits();

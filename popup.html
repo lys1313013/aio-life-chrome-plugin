@@ -11,6 +11,9 @@
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M9.5 4.5 10 2h4l.5 2.5 2.7 1.6 2.5-.8 2 3.4-1.9 1.8v3l1.9 1.8-2 3.4-2.5-.8-2.7 1.6L14 22h-4l-.5-2.5-2.7-1.6-2.5.8-2-3.4 1.9-1.8v-3L2.3 8.7l2-3.4 2.5.8Z"/><circle cx="12" cy="12" r="3.5"/></symbol>
     <symbol id="icon-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="icon-device" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></symbol>
+    <symbol id="icon-household" viewBox="0 0 24 24"><path d="M8 3h9l2 2m-7-2v4m-3 4V7h6v4M7 15h10"/><rect x="6" y="11" width="12" height="10" rx="2"/></symbol>
+    <symbol id="icon-wardrobe" viewBox="0 0 24 24"><path d="M8 3a4 4 0 0 0 8 0l6 3-2 6-3-1v10H7V11l-3 1-2-6Z"/></symbol>
     <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="icon-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m8 12 3 3 5-6"/></symbol>
     <symbol id="icon-book" viewBox="0 0 24 24"><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14"/></symbol>
@@ -73,7 +76,10 @@
     </section>
 
     <section class="capture-section" aria-label="网页采集" hidden>
-      <button type="button" id="capture-page" class="capture-button" disabled><span id="capture-label"></span><svg class="icon" aria-hidden="true"><use href="#icon-open"/></svg></button>
+      <button type="button" id="capture-page" class="capture-button" hidden disabled><span id="capture-label"></span><svg class="icon" aria-hidden="true"><use href="#icon-open"/></svg></button>
+      <button type="button" class="capture-button" data-asset-kind="device" hidden disabled><svg class="icon" aria-hidden="true"><use href="#icon-device"/></svg>加入设备</button>
+      <button type="button" class="capture-button" data-asset-kind="wardrobe" hidden disabled><svg class="icon" aria-hidden="true"><use href="#icon-wardrobe"/></svg>加入衣橱</button>
+      <button type="button" class="capture-button" data-asset-kind="household" hidden disabled><svg class="icon" aria-hidden="true"><use href="#icon-household"/></svg>加入生活用品</button>
     </section>
 
     <section class="auto-sync-setting" aria-label="豆瓣自动同步" hidden>

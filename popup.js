@@ -25,7 +25,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let videoRecord;
   let videoPhase;
   const apiInput = document.getElementById('api-base');
-  const captureButton = document.getElementById('capture-page');
+  const captureButtons = [...document.querySelectorAll('.capture-button')];
   class MissingReplyError extends Error {}
 
   async function send(message) {
@@ -188,14 +188,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       videoState.textContent = '查询中…';
     } else if (identity) {
       document.querySelector('.capture-section').hidden = false;
-      const label = document.getElementById('capture-label');
+      for (const button of captureButtons) {
+        button.hidden = Boolean(button.dataset.assetKind) !== (identity.kind === 'purchase');
+      }
       if (identity.kind === 'douban') {
-        label.textContent = identity.mediaType === 'book' ? '加入阅读' : '加入观影';
+        document.getElementById('capture-label').textContent = identity.mediaType === 'book' ? '加入阅读' : '加入观影';
         if (identity.mediaType === 'movie' && url.origin === 'https://movie.douban.com' && !url.username && !url.password) {
           void initDoubanSync();
         }
-      } else {
-        label.textContent = '录入设备／衣柜';
       }
     } else {
       document.getElementById('unsupported-page').hidden = false;
@@ -204,7 +204,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (result.webLogin && result.account && result.configured) result = await call({type: 'CAPTURE_AUTH_STATUS'});
     apiInput.value = result.base;
     updateAuthState(result);
-    captureButton.disabled = !identity;
+    setCaptureBusy(false);
     setStatus(result.configured ? '' : '请在右上角连接 AIO Life');
     if (result.autoLogin && !result.configured) void connect();
   } catch {
@@ -212,14 +212,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     setStatus('初始化失败，请重新打开插件', 'error');
   }
 
-  captureButton.addEventListener('click', async () => {
+  function setCaptureBusy(busy) {
+    for (const button of captureButtons) button.disabled = busy || button.hidden;
+  }
+
+  for (const button of captureButtons) {
+    button.addEventListener('click', () => capturePage(button.dataset.assetKind));
+  }
+
+  async function capturePage(assetKind) {
     if (!connection?.configured) {
       if (connection?.webLogin) return connect();
       setSettingsOpen(true);
       authInput.focus();
       return setStatus('请先配置 Token');
     }
-    captureButton.disabled = true;
+    setCaptureBusy(true);
     setStatus('正在读取页面…', 'loading');
     try {
       AioCapture.assertHandoffProtocol(await call({type: 'CAPTURE_CONFIG_GET'}));
@@ -227,10 +235,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: () => extractAioCapture()});
       const capture = results[0]?.result;
       if (!capture) throw new Error('页面未返回内容，请等待商品或页面内容加载后重试');
-      await call({type: 'CAPTURE_OPEN', capture});
+      if (capture.kind !== (assetKind ? 'purchase' : 'douban')) throw new Error('当前页面已变化，请重新打开插件');
+      await call({type: 'CAPTURE_OPEN', capture, ...(assetKind ? {assetKind} : {})});
       window.close();
-    } catch (error) { setStatus(error.message || '采集失败，请刷新页面后重试', 'error'); captureButton.disabled = false; }
-  });
+    } catch (error) { setStatus(error.message || '采集失败，请刷新页面后重试', 'error'); setCaptureBusy(false); }
+  }
 
   function showVideoNotice(message, reload = false) {
     document.getElementById('video-notice-text').textContent = message;

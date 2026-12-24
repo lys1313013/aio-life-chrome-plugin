@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const capture = {kind: 'douban', sourceKey: 'movie.douban.com:1300267', draft: {url: 'https://movie.douban.com/subject/1300267/', metadata: {title: '乱世佳人', type: 1}}, warnings: []};
 const jdOrder = 'https://details.jd.com/normal/item.action?orderid=1234567';
+const purchase = {kind: 'purchase', sourceKey: 'jd:1234567', draft: {items: []}};
 
 async function until(predicate) {
   for (let i = 0; i < 100; i++) {
@@ -21,6 +22,7 @@ async function popup({
   url = capture.draft.url,
   query = async () => [{id: 7, title: '测试页面标题', url}],
   protocolAt = () => HANDOFF_PROTOCOL,
+  extracted = capture,
   settings = {},
 } = {}) {
   const dom = new JSDOM(read('popup.html'), {url: 'https://extension.test/popup.html', runScripts: 'outside-only'});
@@ -40,7 +42,7 @@ async function popup({
       throw new Error('Unexpected message: ' + message.type);
     }},
     tabs: {query},
-    scripting: {executeScript: async options => { scripts.push(options); return options.files ? [] : [{result: structuredClone(capture)}]; }}
+    scripting: {executeScript: async options => { scripts.push(options); return options.files ? [] : [{result: structuredClone(extracted)}]; }}
   };
   w.eval(read('shared/config.js'));
   w.eval(read('capture/core.js'));
@@ -49,31 +51,60 @@ async function popup({
   return {dom, calls, scripts, close, get closed() { return closed; }};
 }
 
-test('only Douban movie details show and read automatic sync settings', async () => {
-  for (const [url, action, sync] of [
-    [jdOrder, '录入设备／衣柜', false],
-    ['https://detail.tmall.com/item.htm?id=123&skuId=456', '录入设备／衣柜', false],
-    ['https://item.taobao.com/item.htm?id=123', '录入设备／衣柜', false],
-    ['https://detail.tmall.com/item.htm?skuId=456', '', false],
-    ['https://trade.taobao.com/trade/detail/trade_order_detail.htm?bizOrderId=123', '录入设备／衣柜', false],
-    ['https://book.douban.com/subject/123/', '加入阅读', false],
-    [capture.draft.url, '加入观影', true],
-    ['https://movie.douban.com/top250', '', false],
-    ['https://item.jd.com/123.html', '', false],
+test('shopping pages show three direct entries, Douban only its own action and movie sync', async () => {
+  const shopping = ['加入设备', '加入衣橱', '加入生活用品'];
+  for (const [url, actions, sync] of [
+    [jdOrder, shopping, false],
+    ['https://detail.tmall.com/item.htm?id=123&skuId=456', shopping, false],
+    ['https://item.taobao.com/item.htm?id=123', shopping, false],
+    ['https://detail.tmall.com/item.htm?skuId=456', [], false],
+    ['https://trade.taobao.com/trade/detail/trade_order_detail.htm?bizOrderId=123', shopping, false],
+    ['https://trade.tmall.com/detail/orderDetail.htm?bizOrderId=123456789', shopping, false],
+    ['https://book.douban.com/subject/123/', ['加入阅读'], false],
+    [capture.draft.url, ['加入观影'], true],
+    ['https://movie.douban.com/top250', [], false],
+    ['https://item.jd.com/123.html', [], false],
   ]) {
     const ctx = await popup({url});
     try {
       const doc = ctx.dom.window.document;
-      assert.equal(doc.querySelector('.capture-section').hidden, !action, url);
-      assert.equal(doc.querySelector('#capture-page').textContent, action, url);
-      assert.equal(doc.querySelector('#capture-page').disabled, !action, url);
-      assert.equal(doc.querySelector('#unsupported-page').hidden, Boolean(action), url);
+      assert.equal(doc.querySelector('.capture-section').hidden, !actions.length, url);
+      const buttons = [...doc.querySelectorAll('.capture-button')];
+      assert.deepEqual(buttons.filter(button => !button.hidden).map(button => button.textContent), actions, url);
+      assert(buttons.every(button => button.disabled === button.hidden), url);
+      assert.equal(doc.querySelector('#unsupported-page').hidden, Boolean(actions.length), url);
       assert.equal(doc.querySelector('.tag-section').hidden, true, url);
       assert.equal(doc.querySelector('.auto-sync-setting').hidden, !sync, url);
       assert.equal(ctx.calls.filter(message => message.type === 'DOUBAN_AUTO_SETTINGS_GET').length, Number(sync), url);
       assert.doesNotMatch(doc.body.textContent, /当前页面|测试页面标题/);
     } finally { ctx.close(); }
   }
+});
+
+for (const assetKind of ['device', 'wardrobe', 'household']) test('one click opens only the selected ' + assetKind + ' editor', async () => {
+  const ctx = await popup({url: jdOrder, extracted: purchase});
+  try {
+    const doc = ctx.dom.window.document;
+    doc.querySelector(`[data-asset-kind="${assetKind}"]`).click();
+    for (const button of doc.querySelectorAll('[data-asset-kind]')) {
+      assert.equal(button.disabled, true);
+      button.click();
+    }
+    await until(() => ctx.closed);
+    assert.equal(ctx.scripts.length, 2);
+    assert.deepEqual(ctx.calls.filter(m => m.type === 'CAPTURE_OPEN'), [{type: 'CAPTURE_OPEN', capture: purchase, assetKind}]);
+  } finally { ctx.close(); }
+});
+
+test('a changed source page cancels capture and re-enables all shopping entries', async () => {
+  const ctx = await popup({url: jdOrder, extracted: capture});
+  try {
+    const doc = ctx.dom.window.document;
+    doc.querySelector('[data-asset-kind="wardrobe"]').click();
+    await until(() => doc.querySelector('#status').textContent.includes('页面已变化'));
+    assert.equal(doc.querySelectorAll('[data-asset-kind]:enabled').length, 3);
+    assert.equal(ctx.calls.some(m => m.type === 'CAPTURE_OPEN'), false);
+  } finally { ctx.close(); }
 });
 
 test('connection settings stay collapsed until the header button is used', async () => {
@@ -111,7 +142,7 @@ test('an unconnected custom service opens Token settings before extracting an or
   try {
     const doc = ctx.dom.window.document;
     assert.equal(doc.querySelector('#auth-settings').hidden, true);
-    doc.querySelector('#capture-page').click();
+    doc.querySelector('[data-asset-kind="device"]').click();
     assert.equal(doc.querySelector('#auth-settings').hidden, false);
     assert.equal(doc.activeElement.id, 'auth-token');
     assert.equal(ctx.scripts.length, 0);

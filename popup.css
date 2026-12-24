@@ -12,8 +12,11 @@ body { width: 336px; font-size: 13px; }
 #toggle-settings.is-configured::after { content: ""; position: absolute; right: 3px; top: 3px; width: 6px; height: 6px; background: var(--accent); border: 2px solid var(--bg); border-radius: 50%; }
 #unsupported-page { color: var(--muted); font-size: 12px; line-height: 1.6; }
 
+.capture-section { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
 .capture-button { display: flex; justify-content: center; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; border-radius: 10px; color: var(--on-primary); background: var(--primary); font-weight: 600; }
 .capture-button .icon { width: 16px; height: 16px; }
+.capture-button[data-asset-kind] { flex-direction: column; gap: 6px; padding: 11px 4px; }
+.capture-button[data-asset-kind] .icon { width: 21px; height: 21px; }
 .capture-button:hover:not(:disabled) { opacity: .9; }
 .capture-button:active:not(:disabled) { opacity: .8; }
 .capture-button:disabled { opacity: .45; }

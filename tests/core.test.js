@@ -20,12 +20,24 @@ test('same semantic submission keeps key after timeout; editing creates new key'
   assert.equal(C.submission(first,{fields:{title:'a',id:'9007199254740993123'}},uuid).key,first.key);
   assert.notEqual(C.submission(first,{fields:{title:'b',id:'9007199254740993123'}},uuid).key,first.key);
 });
+test('a single order row needs only the order total, even for several units',()=>{
+  const item={sourceItemId:'a',title:'测试',quantity:3};
+  const order={paidAmount:'10.01',items:[item]};
+  C.validateOrder(order);
+  C.validateOrder({...order,paidAmount:'0.00',items:[{...item,paidAmount:'stale'}]});
+  for (const paidAmount of [undefined, '', '-1', '0.001']) {
+    assert.throws(()=>C.validateOrder({...order,paidAmount}),/金额/);
+  }
+});
 test('order validation rejects ambiguous lines and mismatched allocation',()=>{
   const item={sourceItemId:'a',title:'测试',quantity:1,paidAmount:'1.00'};
   const o={orderNo:'123456789',paidAmount:'1.00',items:[item]};
   C.validateOrder(o);
   assert.throws(()=>C.validateOrder({...o,items:[item,item]}),/重复/);
-  assert.throws(()=>C.validateOrder({...o,paidAmount:'2.00'}),/合计/);
+  const other={...item,sourceItemId:'b'};
+  assert.throws(()=>C.validateOrder({...o,items:[item,other]}),/合计/);
+  assert.throws(()=>C.validateOrder({...o,items:[item,{...other,paidAmount:''}]}),/金额/);
+  C.validateOrder({...o,items:[item,other],paidAmount:'2.00'});
   assert.throws(()=>C.validateOrder({...o,items:[{...item,quantity:0}]}),/数量/);
 });
 test('only supported detail pages identified, no lookalike domains',()=>{

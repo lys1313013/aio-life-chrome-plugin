@@ -3,7 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {HANDOFF_PROTOCOL} = require('../capture/core.js');
+const {HANDOFF_PROTOCOL, isAssetKind, assetTypes} = require('../capture/core.js');
 const root = path.resolve(__dirname, '..');
 const port = Number(process.env.CAPTURE_UI_PORT || 48763);
 const apiBase = process.env.CAPTURE_API_BASE;
@@ -29,9 +29,22 @@ function fixture(kind) {
   if (kind !== 'douban') kind = 'purchase';
   return {kind, scope, captureVersion: 2, sourceKey: kind + ':ui-test', sourceTitle: 'UI 测试页面', adapterVersion: 'fixture-1', warnings: ['这是合成测试数据，不是真实个人订单。'], draft: kind === 'douban' ? {url: 'https://book.douban.com/subject/1084336/', metadata: {title: 'UI 测试图书', author: '测试作者', type: 1, totalProgress: 200}} : order};
 }
+function savedUnit(order, item, unit) {
+  if (!order.orderNo) return;
+  return [...savedAssets.values()].find(asset =>
+    asset.sourcePlatform === order.platform && asset.sourceOrderId === order.orderNo &&
+    asset.sourceProductId === item.sku && asset.sourceItemId === item.sourceItemId && asset.unitIndex === unit);
+}
 async function fakeApi(message) {
   const b = message.body, p = message.path.split('?')[0];
-  if (p === '/capture/options') return {taobaoProductCapture:true,deviceTypes:[{id:'103',name:'电脑外设'}],deviceStatuses:[{id:'104',name:'使用中'}]};
+  if (p === '/capture/options') return {
+    taobaoProductCapture:true, householdCapture:true,
+    householdTypes:[
+      {id:'9007199254740993200',name:'口腔护理',children:[{id:'9007199254740993201',name:'牙刷'},{id:'9007199254740993202',name:'牙膏'}]},
+      {id:'9007199254740993300',name:'身体护理',children:[{id:'9007199254740993301',name:'洗手液'}]},
+    ],
+    deviceTypes:[{id:'103',name:'电脑外设'}],deviceStatuses:[{id:'104',name:'使用中'}],
+  };
   if (p === '/wardrobe/categories') return [
     {id:'1',name:'上衣',icon:'shirt',preset:true,children:[
       {id:'9007199254740993101',name:'T恤',icon:'shirt',preset:true},
@@ -50,12 +63,11 @@ async function fakeApi(message) {
   if (p === '/capture/douban/preview') return {draft:{...b.metadata,url:b.url,mediaType:'book',subjectId:'1084336',status:'not_started',currentProgress:0},existing:doubanSaved,warnings:[]};
   if (p === '/capture/douban/commit') { doubanSaved={id:'9007199254740993101',version:'v1',fields:b.fields}; return {id:doubanSaved.id,mediaType:'book',operation:b.action==='update'?'updated':'created',version:'v1'}; }
   if (p === '/capture/purchase/preview') {
-    const counts=new Map(),existingAssets=[];
+    const existingAssets=[];
     for(const item of b.items){
-      const rows=[...savedAssets.values()].filter(asset=>asset.sourcePlatform===b.platform&&asset.sourceOrderId===b.orderNo&&asset.sourceProductId===item.sku);
       for(let unit=1;unit<=item.quantity;unit++){
-        const index=counts.get(item.sku)||0;counts.set(item.sku,index+1);
-        if(rows[index])existingAssets.push({kind:rows[index].kind,id:rows[index].id,sourceItemId:item.sourceItemId,unitIndex:unit});
+        const existing=savedUnit(b,item,unit);
+        if(existing)existingAssets.push({kind:existing.kind,id:existing.id,sourceItemId:item.sourceItemId,unitIndex:unit});
       }
     }
     return {draft:b,warnings:[],existingAssets};
@@ -64,14 +76,13 @@ async function fakeApi(message) {
     if (!b.assets?.length) throw new Error('请至少选择一件商品');
     if (purchaseResults.has(b.idempotencyKey)) return purchaseResults.get(b.idempotencyKey);
     let createdCount=0;
-    const reserved=new Set(b.assets.map(asset=>asset.existingId).filter(Boolean)),claimed=new Set();
     const assets=b.assets.map(a=>{
       const item=b.order.items.find(item=>item.sourceItemId===a.sourceItemId);
-      const existing=b.order.orderNo&&[...savedAssets.values()].find(asset=>asset.sourcePlatform===b.order.platform&&asset.sourceOrderId===b.order.orderNo&&asset.sourceProductId===item.sku&&(a.existingId?asset.id===a.existingId:!reserved.has(asset.id)&&!claimed.has(asset.id)));
-      if(a.existingId&&!existing)throw new Error('已保存物品不存在');
-      if(existing){claimed.add(existing.id);return {sourceItemId:a.sourceItemId,unitIndex:a.unitIndex,kind:existing.kind,id:existing.id};}
+      const existing=savedUnit(b.order,item,a.unitIndex);
+      if(a.existingId && a.existingId!==existing?.id)throw new Error('已保存物品不存在');
+      if(existing)return {sourceItemId:a.sourceItemId,unitIndex:a.unitIndex,kind:existing.kind,id:existing.id};
       const asset={sourceItemId:a.sourceItemId,unitIndex:a.unitIndex,kind:a.kind,id:String(assetSequence++)};
-      savedAssets.set(`${asset.kind}:${asset.id}`, {...a.fields,kind:asset.kind,id:asset.id,sourcePlatform:b.order.platform,sourceOrderId:b.order.orderNo,sourceProductId:item.sku});createdCount++;return asset;
+      savedAssets.set(`${asset.kind}:${asset.id}`, {...a.fields,...asset,sourcePlatform:b.order.platform,sourceOrderId:b.order.orderNo,sourceProductId:item.sku});createdCount++;return asset;
     });
     const result={assets,createdCount,existingCount:assets.length-createdCount,operation:createdCount===0?'existing':createdCount===assets.length?'created':'mixed',replayExpiresAt:new Date(Date.now()+86400000).toISOString()};
     purchaseResults.set(b.idempotencyKey,result);return result;
@@ -82,8 +93,15 @@ function send(res, status, value, mime = 'application/json') { res.writeHead(sta
 http.createServer(async (req,res)=>{
   try {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/') { res.writeHead(302,{Location:`/capture.html?transfer=${id}&fixture=${url.searchParams.get('kind')||'purchase'}`});res.end();return; }
-    if (url.pathname === '/__capture/seed') return send(res,200,{id,scope,state:fixture(url.searchParams.get('kind')),live:Boolean(apiBase)});
+    if (url.pathname === '/') {
+      const params = new URLSearchParams({transfer:id, fixture:url.searchParams.get('kind') || 'purchase', assetKind:url.searchParams.get('assetKind') || 'device'});
+      res.writeHead(302,{Location:`/capture.html?${params}`});res.end();return;
+    }
+    if (url.pathname === '/__capture/seed') {
+      const state = fixture(url.searchParams.get('kind'));
+      if (state.kind === 'purchase') state.assetKind = url.searchParams.get('assetKind') || 'device';
+      return send(res,200,{id,scope,state,live:Boolean(apiBase)});
+    }
     if (url.pathname === '/__capture/message') {
       if (req.method !== 'POST' || !(req.headers['content-type'] || '').startsWith('application/json')) return send(res, 415, {success:false,error:'JSON POST required'});
       if (req.headers.origin && req.headers.origin !== `http://127.0.0.1:${port}`) return send(res,403,{success:false,error:'Origin rejected'});
@@ -91,7 +109,7 @@ http.createServer(async (req,res)=>{
       const message=JSON.parse(Buffer.concat(chunks).toString());
       if(message.type==='CAPTURE_CONFIG_GET') return send(res,200,{success:true,data:{base:apiBase||'http://test.invalid/api',scope,configured:true,handoffProtocol:HANDOFF_PROTOCOL}});
       if (['CAPTURE_ASSET_GET','CAPTURE_ASSET_UPDATE'].includes(message.type)) {
-        if (!['device','wardrobe'].includes(message.kind) || !/^\d{1,30}$/.test(message.id)) throw new Error('Invalid asset');
+        if (!isAssetKind(message.kind) || !/^\d{1,30}$/.test(message.id)) throw new Error('Invalid asset');
         if (!apiBase) {
           const asset=savedAssets.get(`${message.kind}:${message.id}`);
           if (!asset) throw new Error('物品不存在');
@@ -100,7 +118,7 @@ http.createServer(async (req,res)=>{
         }
         // Live harness only reads saved assets; mutations require the real extension.
         if (message.type==='CAPTURE_ASSET_UPDATE') throw new Error('真实物品修改请使用插件');
-        const assetPath=message.kind==='device'?`/device/${message.id}`:`/wardrobe/items/${message.id}`;
+        const assetPath=`${assetTypes[message.kind].api}/${message.id}`;
         const response=await fetch(apiBase.replace(/\/$/,'')+assetPath,{headers:{Authorization:process.env.CAPTURE_TEST_TOKEN||''}});
         const result=await response.json();
         return send(res,200,{success:response.ok&&result.code===0,data:result.data,error:result.message});

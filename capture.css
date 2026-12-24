@@ -28,6 +28,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 #messages[data-error="true"] { color: var(--danger); }
 .item-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .item-heading h2 { margin-bottom: 12px; }
+.product-heading { display: flex; align-items: center; gap: 12px; }
+.product-heading button { padding: 0; border: none; cursor: zoom-in; }
+.product-heading img { display: block; width: 64px; height: 64px; border-radius: 8px; object-fit: contain; }
 .asset { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 16px; }
 .asset > p { margin-bottom: 12px; color: var(--muted); font-size: 12px; }
 .small { color: var(--muted); font-size: 12px; line-height: 1.7; margin: 10px 0; }

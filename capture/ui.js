@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const C = AioCapture;
 let state, config, busy = false, options = {};
 const productImages = new Map();
+const PRODUCT_UNAVAILABLE = '当前服务暂不支持无订单录入，请更新后端或从订单详情页采集。';
 // Key selections by the draft or individual asset, never by a DOM node or row index.
 const pendingCovers = new WeakMap();
 const manualProductLinks = new WeakMap();
@@ -73,11 +74,11 @@ function updateSaveState() {
     $('commit').disabled = busy || !state.assetEdits.some(hasAssetChanges);
     $('commit').textContent = '保存修改';
     $('preview').disabled = true;
-    $('save-hint').textContent = '修改已创建的物品；来源订单及物品归属保持不变。';
+    $('save-hint').textContent = '修改已创建的物品，来源和物品归属保持不变。';
     return;
   }
   $('editor').inert = busy || saved || Boolean(state.uncertain);
-  $('commit').disabled = busy || saved || (state.kind === 'douban' && !valid);
+  $('commit').disabled = busy || saved || (state.kind === 'douban' && !valid) || Boolean(state.product && options.taobaoProductCapture !== true);
   $('preview').disabled = busy || saved || Boolean(state.uncertain);
   $('commit').textContent = saved ? '已保存' : state.uncertain ? '核实后按原请求重试' : '确认保存';
   $('save-hint').textContent = state.kind === 'purchase' ? saved ? '物品已保存，读取当前信息后即可继续修改。' : state.uncertain ? '上次提交结果不确定，请先到设备／衣柜核实。只在确认需要重试时使用原请求，超过 24 小时不要重试。' : '' : valid ? '' : '修改后请重新预览。';
@@ -266,8 +267,10 @@ function imageControl(target, imageUrl, existing = false, purchase) {
     }));
     refresh();
   }
-  if (purchase) showGallery();
-  if (purchase && state.draft.platform === 'jd' && /^\d{1,30}$/.test(purchase.item.sku || '')) {
+  const taobao = state.draft.platform === 'taobao';
+  const capturedImages = state.product?.images || [];
+  if (purchase) showGallery(capturedImages);
+  if (purchase && !capturedImages.length && (taobao || state.draft.platform === 'jd') && /^\d{1,30}$/.test(purchase.item.sku || '')) {
     const sku = purchase.item.sku;
     productStatus = el('p', {class: 'small', role: 'status'});
     const product = el('button', {type: 'button', hidden: true}, '允许读取商品图片');
@@ -279,18 +282,18 @@ function imageControl(target, imageUrl, existing = false, purchase) {
       productStatus.textContent = ''; gallery.setAttribute('aria-busy', 'true');
       gallery.append(placeholder);
       try {
-        const permission = {origins: ['https://item.jd.com/*']};
+        const permission = {origins: taobao ? AioTaobaoImages.origins : ['https://item.jd.com/*']};
         const granted = requestPermission ? await chrome.permissions.request(permission) : await chrome.permissions.contains(permission);
         if (!box.isConnected) return;
         if (!granted) {
           product.textContent = '允许读取商品图片'; product.hidden = false;
-          productStatus.textContent = '允许读取京东商品页后，商品图片会与订单图一起展示。';
+          productStatus.textContent = taobao ? '允许读取淘宝和天猫商品页后，可从主图中选择封面。' : '允许读取京东商品页后，商品图片会与订单图一起展示。';
           return;
         }
         product.hidden = true;
         let request = productImages.get(sku);
         if (!request) {
-          request = call({type: 'CAPTURE_JD_IMAGES', sku}).then(result => {
+          request = call({type: taobao ? 'CAPTURE_TAOBAO_IMAGES' : 'CAPTURE_JD_IMAGES', sku}).then(result => {
             const images = [...new Set((result?.images || []).filter(allowed))];
             if (!images.length) throw new Error('未读取到商品主图，请打开商品页后重试');
             return images;
@@ -308,7 +311,7 @@ function imageControl(target, imageUrl, existing = false, purchase) {
       }
     }
     product.addEventListener('click', () => loadImages(true));
-    buttons.append(product, el('a', {href: `https://item.jd.com/${sku}.html`, target: '_blank', rel: 'noopener noreferrer', class: 'product-link'}, '打开商品页'));
+    buttons.append(product, el('a', {href: taobao ? AioTaobaoImages.productUrl(sku) : `https://item.jd.com/${sku}.html`, target: '_blank', rel: 'noopener noreferrer', class: 'product-link'}, '打开商品页'));
     // Start after the newly rendered control is attached; concurrent units share one request.
     Promise.resolve().then(() => { if (box.isConnected) return loadImages(); });
   }
@@ -330,7 +333,9 @@ function previewRequest() {
   const order = structuredClone(state.draft);
   for (const key of ['paidAmount', 'freight', 'discount']) { order[key] = C.money(order[key], true); }
   for (const key of ['paidAt', 'orderedAt']) order[key] = normalizeDate(order[key]);
+  if (state.product && order.paidAt) order.paidAt += ' 00:00:00';
   order.items = order.items.map(item => ({...item, quantity: item.quantity == null ? undefined : Number(item.quantity), paidAmount: C.money(item.paidAmount, true)}));
+  if (state.product) order.items[0].paidAmount = order.paidAmount;
   return order;
 }
 function doubanEditor() {
@@ -357,6 +362,12 @@ function existingAsset(item, unit) {
   return state.existingAssets?.find(asset => asset.sourceItemId === item.sourceItemId && asset.unitIndex === unit);
 }
 async function lookupPurchaseAssets() {
+  const {items, orderNo} = state.draft;
+  if (state.product || !orderNo?.trim() || !items.length) return;
+  if (items.length > 100 || items.some(item => !item.title?.trim() || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 100)) {
+    message('请核对商品名称和数量，保存时会查重。');
+    return;
+  }
   setBusy(true, '正在查询已保存物品…');
   try {
     const response = await api('/capture/purchase/preview', previewRequest());
@@ -388,6 +399,13 @@ function assetsFor(item, index) {
       if (choice.choice === 'none') return;
       const kind = choice.choice;
       const f = choice.fields ||= {name: item.title};
+      if (!f.name) f.name = item.title;
+      if (kind === 'wardrobe' && state.draft.platform === 'taobao' && !choice.wardrobeInitialized) {
+        const spec = item.spec?.match(/^([^;；]{1,20}色)[;；]\s*(XXS|XS|S|M|L|XL|XXL|XXXL|均码)$/i);
+        if (spec) { f.color = spec[1]; f.size = spec[2]; }
+        if (state.product) Object.assign(f, state.product.fields);
+        choice.wardrobeInitialized = true;
+      }
       const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
       if (kind === 'device') grid.append(field(f, 'type', '设备类型', {values: [['', '未分类'], ...optionPairs('deviceTypes')]}), field(f, 'status', '设备状态', {values: [['', '未设置'], ...optionPairs('deviceStatuses')]}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
       else grid.append(wardrobeCategoryField(f), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
@@ -404,13 +422,33 @@ function skuFromProductLink(platform, value) {
   try { url = new URL(value); } catch { return; }
   if (!['https:', 'http:'].includes(url.protocol)) return;
   if (platform === 'jd' && url.hostname === 'item.jd.com') return url.pathname.match(/^\/(\d{1,30})\.html$/)?.[1];
-  if (platform === 'taobao' && ['item.taobao.com', 'detail.tmall.com'].includes(url.hostname) && url.pathname === '/item.htm') {
-    const id = url.searchParams.get('id');
-    if (/^\d+$/.test(id)) return id;
-  }
+  if (platform === 'taobao') return C.taobaoProduct(url);
+}
+function productHeading(label, item) {
+  const heading = el('h2', {class: 'product-heading'}, label);
+  if (state.draft.platform !== 'taobao') return heading;
+  const images = AioTaobaoImages.unique(state.product?.images || [item.imageUrl]);
+  if (!images.length) return heading;
+  const thumb = el('img', {alt: '', referrerPolicy: 'no-referrer', src: images[0]});
+  const button = el('button', {type: 'button', 'aria-label': '预览商品图片', onclick: () =>
+    previewCover(images.map((url, i) => ({url, label: state.product ? '商品图 ' + (i + 1) : '订单图'})), 0)}, thumb);
+  thumb.addEventListener('error', () => button.remove());
+  heading.prepend(button);
+  return heading;
 }
 function purchaseEditor() {
   const o = state.draft;
+  if (state.product) {
+    const item = o.items[0];
+    const reference = state.product.price ? '商品页显示 ¥' + state.product.price + '，仅供参考。' : '';
+    return [el('section', {class: 'panel'}, productHeading('商品信息', item), fields(
+      field(item, 'title', '商品名称', {required: true, wide: true}),
+      field(item, 'spec', '规格'),
+      field(o, 'shopName', '店铺'),
+      field(o, 'paidAmount', '实付金额（元，可选）'),
+      field(o, 'paidAt', '购买日期（可选）', {type: 'date'})
+    ), el('p', {class: 'small'}, reference + '金额留空时不记录购买价格。'), assetsFor(item, 0))];
+  }
   const basics = fields(
     field(o, 'orderNo', '订单 ID', {required: true, disabled: Boolean(state.existingAssets?.length)}),
     field(o, 'shopName', '店铺', {}),
@@ -421,7 +459,7 @@ function purchaseEditor() {
   const result = [panel('购买信息', el('p', {class: 'small'}, `${o.platform === 'jd' ? '京东' : '淘宝'}${o.orderNo ? ' · 来源订单 ' + o.orderNo : ''}`), basics, el('p', {class: 'small'}, '购买日期优先使用付款时间，否则使用下单时间。'))];
   o.items.forEach((item, index) => {
     const itemPanel = el('section', {class: 'panel'});
-    itemPanel.append(el('div', {class: 'item-heading'}, el('h2', {}, `商品 ${index + 1}`), el('button', {type: 'button', class: 'quiet', onclick: () => { o.items.splice(index, 1); state.assetChoices.splice(index, 1); change(); render(); }}, '移除此行')));
+    itemPanel.append(el('div', {class: 'item-heading'}, productHeading(`商品 ${index + 1}`, item), el('button', {type: 'button', class: 'quiet', onclick: () => { o.items.splice(index, 1); state.assetChoices.splice(index, 1); change(); render(); }}, '移除此行')));
     const assets = el('div');
     const grid = fields(
       field(item, 'title', '商品名称', {required: true, wide: true}),
@@ -433,7 +471,13 @@ function purchaseEditor() {
       // Keep pasted URLs and their query parameters out of the order payload.
       if (!manualProductLinks.has(item)) manualProductLinks.set(item, {});
       const link = field(manualProductLinks.get(item), 'productLink', '商品链接', {wide: true, placeholder: '粘贴商品详情页链接', onchange: value => {
-        item.sku = skuFromProductLink(o.platform, value);
+        const next = skuFromProductLink(o.platform, value);
+        if (next !== item.sku) {
+          for (const choice of state.assetChoices[index] || []) {
+            if (choice && pendingCovers.get(choice)?.url) pendingCovers.delete(choice);
+          }
+          item.sku = next;
+        }
       }});
       link.addEventListener('change', () => assets.replaceChildren(assetsFor(item, index)));
       grid.prepend(link);
@@ -578,8 +622,14 @@ function commitPayload(jobs) {
     queueCover(jobs, state, fields);
     return {url: state.draft.url, action: state.action || 'create', ...(existing ? {existingId: String(existing.id), version: existing.version} : {}), fields};
   }
-  const order = previewRequest(); C.validateOrder(order);
-  if (!order.orderNo?.trim()) throw new Error('请填写订单 ID');
+  const order = previewRequest();
+  if (state.product) {
+    if (!order.items[0].title?.trim()) throw new Error('请填写商品名称');
+    if (options.taobaoProductCapture !== true) throw new Error(PRODUCT_UNAVAILABLE);
+  } else {
+    C.validateOrder(order);
+    if (!order.orderNo?.trim()) throw new Error('请填写订单 ID');
+  }
   const assets = [];
   order.items.forEach((item, index) => {
     for (let unit = 1; unit <= item.quantity; unit++) {
@@ -589,7 +639,7 @@ function commitPayload(jobs) {
       if (!item.sku?.trim()) throw new Error(`请为商品 ${index + 1} 粘贴有效的${order.platform === 'jd' ? '京东' : '淘宝或天猫'}商品详情页链接`);
       const kind = choice.choice;
       if (!['device', 'wardrobe'].includes(kind)) throw new Error('请选择设备或衣柜');
-      const fields = {...choice.fields};
+      const fields = Object.fromEntries(EDIT_FIELDS[kind].filter(key => choice.fields[key] !== undefined).map(key => [key, choice.fields[key]]));
       for (const key of ['categoryId', 'type', 'status']) if (fields[key] === '') delete fields[key];
       queueCover(jobs, choice, fields);
       assets.push({sourceItemId: item.sourceItemId, unitIndex: unit, kind, fields});
@@ -673,7 +723,12 @@ async function init() {
     if (!config.configured) { message('请先从浏览器工具栏打开插件并连接 AIO Life，然后重新采集。', true); return; }
     if (state.kind === 'purchase') {
       setBusy(true, '正在读取分类…');
-      try { options = await api('/capture/options'); render(); } catch (error) { message('分类选项加载失败：' + error.message + '。请重新打开采集页面后重试。', true); }
+      try {
+        options = await api('/capture/options');
+        render();
+        if (state.product && options.taobaoProductCapture !== true) message(PRODUCT_UNAVAILABLE, true);
+        else message('');
+      } catch (error) { message('分类选项加载失败：' + error.message + '。请重新打开采集页面后重试。', true); }
       finally { setBusy(false); }
     }
     if (state.kind === 'purchase' && !state.result) await lookupPurchaseAssets();

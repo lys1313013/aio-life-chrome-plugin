@@ -7,7 +7,7 @@ function setup(seed, handle, url = `https://extension.test/capture.html?transfer
  const html=fs.readFileSync(path.join(root,'capture.html'),'utf8');const dom=new JSDOM(html,{url,runScripts:'outside-only'});const w=dom.window;
  const store={}, calls=[];let transfer=structuredClone(seed);w.structuredClone=structuredClone;w.TextEncoder=TextEncoder;Object.defineProperty(w.crypto,'subtle',{value:require('node:crypto').webcrypto.subtle});
  w.chrome={runtime:{sendMessage:async message=>{calls.push(structuredClone(message));if(message.type==='CAPTURE_CONFIG_GET')return {success:true,data:{base:'https://aiolife.top/api',scope:'test',configured:true,handoffProtocol:HANDOFF_PROTOCOL,...configOverrides}};try{if(message.path==='/capture/purchase/preview')return {success:true,data:await purchasePreview(message)};if(message.type==='CAPTURE_TAKE'){if(!transfer)throw new Error('采集页面已失效');const data=transfer;transfer=null;return {success:true,data};}return {success:true,data:await handle(message,calls)}}catch(e){return {success:false,error:e.message};}}},storage:{local:{get:async()=>{throw new Error('Editor must not read local storage');},set:async()=>{throw new Error('Editor must not write local storage');},remove:async()=>{throw new Error('Editor must not use local storage');}}},permissions:{request:async()=>false,contains:async()=>false}};
- for(const script of ['core','jd-images','wardrobe-art.generated','wardrobe-categories','ui'])w.eval(fs.readFileSync(path.join(root,'capture',script+'.js'),'utf8'));
+ for(const script of ['core','jd-images','taobao-images','wardrobe-art.generated','wardrobe-categories','ui'])w.eval(fs.readFileSync(path.join(root,'capture',script+'.js'),'utf8'));
  return {w,store,calls,close:async()=>{await until(()=>w.document.querySelector('form').getAttribute('aria-busy')!=='true');dom.window.close();},document:w.document};
 }
 function change(ctx, selector, value){const input=ctx.document.querySelector(selector);assert(input,selector);input.value=value;input.dispatchEvent(new ctx.w.Event(input.tagName==='SELECT'?'change':'input',{bubbles:true}));}
@@ -539,6 +539,94 @@ test('source lookup keeps creation disabled until the server responds',async()=>
   release({existingAssets:[],warnings:[]});
   await until(()=>!ctx.document.querySelector('#editor').inert);
  }finally{await ctx.close();}
+});
+
+test('empty Taobao orders skip preview and accept manual mobile links and gallery pictures', async () => {
+  const seed = structuredClone(purchase);
+  Object.assign(seed.draft, {platform:'taobao',sourceUrl:'https://trade.tmall.com/detail/orderDetail.htm',items:[]});
+  const image = 'https://img.alicdn.com/example.jpg';
+  const ctx = setup(seed, async message => {
+    if (message.path === '/capture/options') return opts;
+    if (message.type === 'CAPTURE_TAOBAO_IMAGES') return {images:[image]};
+    throw new Error('unexpected call');
+  });
+  try {
+    await until(() => ctx.calls.some(m => m.path === '/capture/options') && !ctx.document.querySelector('#commit').disabled);
+    assert(!ctx.calls.some(m => m.path?.endsWith('/preview')));
+    assert.equal(ctx.document.querySelector('#messages').textContent,'');
+    [...ctx.document.querySelectorAll('button')].find(btn => btn.textContent === '添加商品行').click();
+    change(ctx,'[data-field="productLink"]','https://a.m.taobao.com/i123.htm?mi_id=PRIVATE');
+    change(ctx,'[data-field="title"]','测试');
+    change(ctx,'[data-field="choice"]','device');
+    const allow = () => [...ctx.document.querySelectorAll('button')].find(btn => btn.textContent === '允许读取商品图片' && !btn.hidden);
+    await until(allow);
+    ctx.w.chrome.permissions.request = async permission => {
+      assert.deepEqual([...permission.origins],['https://item.taobao.com/*','https://detail.tmall.com/*']);
+      return true;
+    };
+    allow().click();
+    await until(() => ctx.document.querySelector('.cover-gallery [data-url]'));
+    assert.equal(ctx.calls.find(m => m.type === 'CAPTURE_TAOBAO_IMAGES').sku,'123');
+    assert.equal(ctx.document.querySelector('.cover-gallery [data-url]').dataset.url,image);
+    assert.equal(ctx.calls.some(m => m.type === 'CAPTURE_UPLOAD'),false);
+  } finally { await ctx.close(); }
+});
+
+for (const kind of ['device','wardrobe']) test('Tmall direct product saves one ' + kind + ' with only the chosen cover', async () => {
+  const seed = {kind:'purchase',scope:'test',product:{price:'99.00',images:['https://img.alicdn.com/a.jpg','https://img.alicdn.com/b.jpg'],
+    fields:{color:'蓝色',size:'L',brand:'测试'}},draft:{platform:'taobao',sourceUrl:'https://detail.tmall.com/item.htm?id=123',
+    orderStatus:'unknown',items:[{sku:'123',quantity:1,sourceItemId:'product:123',title:'样品',spec:'蓝色;L'}]}};
+  let commit;
+  const ctx = setup(seed, async message => {
+    if (message.path === '/capture/options') return {...opts,taobaoProductCapture:true};
+    if (message.type === 'CAPTURE_ASSET_GET') return {id:message.id,name:'样品'};
+    if (message.type === 'CAPTURE_UPLOAD') return {id:'11111111-1111-4111-8111-111111111111'};
+    if (message.path === '/capture/purchase/commit') {
+      commit = message.body;
+      return {operation:'created',assets:[{kind,id:'999',sourceItemId:'product:123',unitIndex:1}]};
+    }
+    throw new Error('unexpected call');
+  });
+  ctx.w.chrome.permissions.request = async () => true;
+  try {
+    await until(() => !ctx.document.querySelector('#commit').disabled);
+    assert.equal(ctx.document.querySelector('[data-field="orderNo"]'),null);
+    assert.equal(ctx.document.querySelector('[data-field="paidAmount"]').value,'');
+    assert.equal(ctx.document.querySelector('.product-heading img').src,seed.product.images[0]);
+    change(ctx,'[data-field="choice"]','wardrobe');
+    assert.equal(ctx.document.querySelector('[data-field="size"]').value,'L');
+    if (kind === 'device') {
+      change(ctx,'[data-field="choice"]','device');
+      change(ctx,'[data-field="paidAmount"]','0');
+      change(ctx,'[data-field="paidAt"]','2026-01-02');
+    }
+    ctx.document.querySelector('[aria-label="使用商品图 2"]').click();
+    submit(ctx);
+    await until(() => commit);
+    assert.equal(commit.assets[0].kind,kind);
+    assert.equal(commit.assets[0].fields.brand,kind === 'device' ? undefined : '测试');
+    assert.equal(commit.order.paidAt,kind === 'device' ? '2026-01-02 00:00:00' : undefined);
+    assert.equal(commit.order.items[0].paidAmount,kind === 'device' ? '0.00' : undefined);
+    assert.equal(commit.order.orderNo,undefined);
+    assert(!JSON.stringify(commit).includes('alicdn'));
+    assert(!ctx.calls.some(m => m.type === 'CAPTURE_TAOBAO_IMAGES' || m.path?.endsWith('/preview')));
+    assert.deepEqual(ctx.calls.filter(m => m.type === 'CAPTURE_UPLOAD').map(m => m.url),[seed.product.images[1]]);
+  } finally { await ctx.close(); }
+});
+
+test('an older backend cannot trigger an orphan cover upload for a product without an order', async () => {
+  const seed = {kind:'purchase',scope:'test',product:{images:['https://img.alicdn.com/cover.jpg'],fields:{}},
+    draft:{platform:'taobao',sourceUrl:'https://item.taobao.com/item.htm?id=12',orderStatus:'unknown',
+      items:[{sourceItemId:'product:12',sku:'12',title:'测试物品',quantity:1}]}};
+  const ctx = setup(seed, async () => opts);
+  try {
+    await until(() => ctx.document.querySelector('#messages').textContent.includes('更新后端'));
+    change(ctx,'[data-field="choice"]','device');
+    ctx.document.querySelector('[aria-label="使用商品图 1"]').click();
+    assert.equal(ctx.document.querySelector('#commit').disabled,true);
+    submit(ctx);
+    assert(!ctx.calls.some(m => m.type === 'CAPTURE_UPLOAD' || m.path?.includes('purchase')));
+  } finally { await ctx.close(); }
 });
 
 const categoryTree = [

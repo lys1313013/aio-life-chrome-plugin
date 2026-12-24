@@ -223,10 +223,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     setStatus('正在读取页面…', 'loading');
     try {
       AioCapture.assertHandoffProtocol(await call({type: 'CAPTURE_CONFIG_GET'}));
-      await chrome.scripting.executeScript({target: {tabId: tab.id}, files: ['capture/core.js', 'capture/adapters/common.js', 'capture/adapters/douban.js', 'capture/adapters/jd.js', 'capture/adapters/taobao.js', 'capture/extract.js']});
+      await chrome.scripting.executeScript({target: {tabId: tab.id}, files: ['capture/core.js', 'capture/taobao-images.js', 'capture/adapters/common.js', 'capture/adapters/douban.js', 'capture/adapters/jd.js', 'capture/adapters/taobao.js', 'capture/extract.js']});
       const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: () => extractAioCapture()});
       const capture = results[0]?.result;
-      if (!capture) throw new Error('页面未返回内容，请等待订单加载完后重试');
+      if (!capture) throw new Error('页面未返回内容，请等待商品或页面内容加载后重试');
       await call({type: 'CAPTURE_OPEN', capture});
       window.close();
     } catch (error) { setStatus(error.message || '采集失败，请刷新页面后重试', 'error'); captureButton.disabled = false; }

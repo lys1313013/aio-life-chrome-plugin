@@ -39,17 +39,19 @@
     const items = [], visited = new Set();
     for (const selector of selectors) {
       for (const row of doc.querySelectorAll(selector)) {
-        const link = [...row.querySelectorAll('a[href]')].find(a => /(?:item\.jd\.com\/\d+|(?:item\.taobao|detail\.tmall)\.com\/item\.htm)/.test(a.href || ''));
+        const links = [...row.querySelectorAll('a[href]')].filter(a => platform === 'taobao'
+          ? root.AioCapture.taobaoProduct(a.href) : /item\.jd\.com\/\d+/.test(a.href || ''));
+        const link = links.find(a => text(a)) || links[0];
         if (!link || visited.has(link) || [...visited].some(old => row.contains(old))) continue;
         visited.add(link);
         const rowText = text(row), itemUrl = new URL(link.href, url);
-        const sku = row.getAttribute('data-sku') || row.getAttribute('productid') || itemUrl.pathname.match(/\/(\d+)\.html/)?.[1] || itemUrl.searchParams.get('id') || undefined;
-        const spec = first(row, ['.p-extra .txt', '.p-extra', '.props', '.sku', '[class*="sku"]', '[class*="prop"]']) || undefined;
-        const title = first(row, ['.p-name', '[class*="item-title"]', '[class*="itemTitle"]', '[class*="goods-name"]']) || text(link) || row.querySelector('img')?.alt || '';
+        const sku = platform === 'taobao' ? root.AioCapture.taobaoProduct(link.href) : row.getAttribute('data-sku') || row.getAttribute('productid') || itemUrl.pathname.match(/\/(\d+)\.html/)?.[1] || itemUrl.searchParams.get('id') || undefined;
+        const spec = first(row, ['[class*="infoContent--"]', '.p-extra .txt', '.p-extra', '.props', '.sku', '[class*="sku"]', '[class*="prop"]']) || undefined;
+        const title = first(row, ['a[class*="title--"]', '.p-name', '[class*="item-title"]', '[class*="itemTitle"]', '[class*="goods-name"]']) || text(link) || row.querySelector('img')?.alt || '';
         const qtyText = first(row, ['.goods-number', '.p-num', '.quantity', '[class*="quantity"]']);
         const quantityMatch = qtyText.match(/^(?:x|×)?\s*(\d+)\s*(?:件)?$/i) || rowText.match(/(?:数量[:：]?\s*|[×x]\s*)(\d+)(?:\s|$)/);
         let sourceItemId = row.getAttribute('data-order-item-id') || row.getAttribute('data-sub-order-id') || row.getAttribute('data-suborderid') || row.querySelector('[data-sub-order-id]')?.getAttribute('data-sub-order-id') || '';
-        items.push({sourceItemId, title, sku, spec, quantity: quantityMatch ? Number(quantityMatch[1]) : null, paidAmount: amount(rowText, ['商品实付', '实付金额', '实付款']), imageUrl: image(row, url)});
+        items.push({sourceItemId, title, sku, spec, quantity: quantityMatch ? Number(quantityMatch[1]) : null, paidAmount: amount(rowText, ['商品实付', '实付金额', '实付款']), imageUrl: platform === 'taobao' ? root.AioTaobaoImages.orderImage(row) : image(row, url)});
       }
       if (items.length) break;
     }

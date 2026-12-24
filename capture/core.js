@@ -2,13 +2,26 @@
 (function (root) {
   'use strict';
   // Bump when the editor and background handoff contract changes.
-  const HANDOFF_PROTOCOL = 'memory-transfer-v1';
+  const HANDOFF_PROTOCOL = 'memory-transfer-v2';
   function assertHandoffProtocol(config) {
     if (config?.handoffProtocol !== HANDOFF_PROTOCOL) throw new Error('插件页面与后台版本不一致，请到 chrome://extensions 重新加载 AIO Life，再回到来源页面重新采集。');
+  }
+  function taobaoProduct(value) {
+    let url; try { url = new URL(value); } catch { return; }
+    if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return;
+    if (url.hostname === 'a.m.taobao.com') return url.pathname.match(/^\/i(\d{1,30})\.htm$/)?.[1];
+    if (!['item.taobao.com', 'detail.tmall.com'].includes(url.hostname) || url.pathname !== '/item.htm') return;
+    const ids = url.searchParams.getAll('id');
+    if (ids.length === 1 && /^\d{1,30}$/.test(ids[0])) return ids[0];
   }
   function identify(value) {
     let url; try { url = new URL(value); } catch { return null; }
     if (!['https:', 'http:'].includes(url.protocol)) return null;
+    const productId = taobaoProduct(url);
+    if (productId) {
+      const host = url.hostname === 'detail.tmall.com' ? url.hostname : 'item.taobao.com';
+      return {kind: 'purchase', platform: 'taobao', productId, key: 'taobao:product:' + productId, url: 'https://' + host + '/item.htm?id=' + productId};
+    }
     const subject = url.pathname.match(/^\/subject\/(\d+)\/?$/);
     if (subject && ['book.douban.com', 'movie.douban.com'].includes(url.hostname)) return {kind: 'douban', mediaType: url.hostname.startsWith('book.') ? 'book' : 'movie', key: `${url.hostname}:${subject[1]}`, url: `https://${url.hostname}/subject/${subject[1]}/`};
     if ((url.hostname === 'jd.com' || url.hostname.endsWith('.jd.com')) && (/(?:order|detail)/i.test(url.pathname) || (url.hostname === 'details.jd.com' && url.pathname === '/normal/item.action'))) return {kind: 'purchase', platform: 'jd', key: url.origin + url.pathname + url.search, url: url.href};
@@ -45,6 +58,7 @@
     return previous?.fingerprint === fingerprint ? previous : {fingerprint, key: uuid()};
   }
   function validateOrder(order) {
+    if (order.items?.length > 100) throw new Error('单次最多录入 100 行商品');
     if (!order.items?.length) throw new Error('请至少添加一件商品');
     const keys = new Set();
     for (const item of order.items) {
@@ -56,6 +70,6 @@
     }
     if (order.items.reduce((sum, item) => sum + cents(item.paidAmount), 0n) !== cents(order.paidAmount)) throw new Error('各商品行实付合计须等于订单实付（请计入优惠、运费分摊）');
   }
-  root.AioCapture = {HANDOFF_PROTOCOL, assertHandoffProtocol, identify, money, cents, fromCents, allocate, stableJSON, submission, validateOrder};
+  root.AioCapture = {HANDOFF_PROTOCOL, assertHandoffProtocol, identify, taobaoProduct, money, cents, fromCents, allocate, stableJSON, submission, validateOrder};
   if (typeof module !== 'undefined') module.exports = root.AioCapture;
 })(globalThis);

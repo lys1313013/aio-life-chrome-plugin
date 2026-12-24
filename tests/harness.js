@@ -15,11 +15,23 @@ const savedAssets = new Map();
 let assetSequence = 9000;
 const order = {platform: 'jd', orderNo: 'UI-TEST-20261022', sourceUrl: 'https://details.jd.com/normal/item.action?orderid=UI-TEST-20261022', shopName: '测试商店', orderStatus: 'completed', paidAmount: '300.00', paidAt: '2026-10-22 10:30:00', orderedAt: '2026-10-21 20:15:00', freight: '0.00', items: [{sourceItemId: 'sku:test-mouse', title: '测试鼠标', sku: '100000001', quantity: 1, paidAmount: '100.00'}, {sourceItemId: 'sku:test-shirt', title: '测试衬衫', sku: '100000002', quantity: 2, paidAmount: '200.00'}]};
 function fixture(kind) {
+  if (!apiBase && ['tmall-order', 'tmall-product'].includes(kind)) {
+    const {JSDOM} = require('jsdom');
+    require('../capture/taobao-images');
+    require('../capture/adapters/common');
+    const taobao = require('../capture/adapters/taobao');
+    const product = kind === 'tmall-product';
+    const url = product ? 'https://detail.tmall.com/item.htm?id=123' : 'https://trade.tmall.com/detail/orderDetail.htm?bizOrderId=123456789';
+    const file = product ? 'tmall-product.html' : 'tmall-detail.html';
+    const dom = new JSDOM(fs.readFileSync(path.join(__dirname,'fixtures',file),'utf8'), {url});
+    try { return {...taobao(dom.window.document,url),scope}; } finally { dom.window.close(); }
+  }
+  if (kind !== 'douban') kind = 'purchase';
   return {kind, scope, captureVersion: 2, sourceKey: kind + ':ui-test', sourceTitle: 'UI 测试页面', adapterVersion: 'fixture-1', warnings: ['这是合成测试数据，不是真实个人订单。'], draft: kind === 'douban' ? {url: 'https://book.douban.com/subject/1084336/', metadata: {title: 'UI 测试图书', author: '测试作者', type: 1, totalProgress: 200}} : order};
 }
 async function fakeApi(message) {
   const b = message.body, p = message.path.split('?')[0];
-  if (p === '/capture/options') return {deviceTypes:[{id:'103',name:'电脑外设'}],deviceStatuses:[{id:'104',name:'使用中'}]};
+  if (p === '/capture/options') return {taobaoProductCapture:true,deviceTypes:[{id:'103',name:'电脑外设'}],deviceStatuses:[{id:'104',name:'使用中'}]};
   if (p === '/wardrobe/categories') return [
     {id:'1',name:'上衣',icon:'shirt',preset:true,children:[
       {id:'9007199254740993101',name:'T恤',icon:'shirt',preset:true},
@@ -55,7 +67,7 @@ async function fakeApi(message) {
     const reserved=new Set(b.assets.map(asset=>asset.existingId).filter(Boolean)),claimed=new Set();
     const assets=b.assets.map(a=>{
       const item=b.order.items.find(item=>item.sourceItemId===a.sourceItemId);
-      const existing=[...savedAssets.values()].find(asset=>asset.sourcePlatform===b.order.platform&&asset.sourceOrderId===b.order.orderNo&&asset.sourceProductId===item.sku&&(a.existingId?asset.id===a.existingId:!reserved.has(asset.id)&&!claimed.has(asset.id)));
+      const existing=b.order.orderNo&&[...savedAssets.values()].find(asset=>asset.sourcePlatform===b.order.platform&&asset.sourceOrderId===b.order.orderNo&&asset.sourceProductId===item.sku&&(a.existingId?asset.id===a.existingId:!reserved.has(asset.id)&&!claimed.has(asset.id)));
       if(a.existingId&&!existing)throw new Error('已保存物品不存在');
       if(existing){claimed.add(existing.id);return {sourceItemId:a.sourceItemId,unitIndex:a.unitIndex,kind:existing.kind,id:existing.id};}
       const asset={sourceItemId:a.sourceItemId,unitIndex:a.unitIndex,kind:a.kind,id:String(assetSequence++)};
@@ -71,7 +83,7 @@ http.createServer(async (req,res)=>{
   try {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/') { res.writeHead(302,{Location:`/capture.html?transfer=${id}&fixture=${url.searchParams.get('kind')||'purchase'}`});res.end();return; }
-    if (url.pathname === '/__capture/seed') return send(res,200,{id,scope,state:fixture(url.searchParams.get('kind')==='douban'?'douban':'purchase'),live:Boolean(apiBase)});
+    if (url.pathname === '/__capture/seed') return send(res,200,{id,scope,state:fixture(url.searchParams.get('kind')),live:Boolean(apiBase)});
     if (url.pathname === '/__capture/message') {
       if (req.method !== 'POST' || !(req.headers['content-type'] || '').startsWith('application/json')) return send(res, 415, {success:false,error:'JSON POST required'});
       if (req.headers.origin && req.headers.origin !== `http://127.0.0.1:${port}`) return send(res,403,{success:false,error:'Origin rejected'});

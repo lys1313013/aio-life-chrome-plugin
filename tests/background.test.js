@@ -48,7 +48,7 @@ test('JD images prefer the matching rendered product tab and report inaccessible
  w.ctx.chrome.scripting={executeScript:async details=>details.files?[]:[{result:['https://img12.360buyimg.com/n5/jfs/t1/a.jpg']}]};
  const result=await w.send({type:'CAPTURE_JD_IMAGES',sku:'123'});
  assert.equal(result.success,true);assert.equal(result.data.images[0],'https://img12.360buyimg.com/n1/jfs/t1/a.jpg');assert.equal(fetches,0);
- vm.runInContext('jdImageCache.clear()',w.ctx);
+ vm.runInContext('productImageCache.clear()',w.ctx);
  w.ctx.chrome.scripting.executeScript=async()=>{throw new Error('tab closed');};
  const failure=await w.send({type:'CAPTURE_JD_IMAGES',sku:'123'});assert.equal(failure.success,false);assert.match(failure.error,/打开商品页/);assert.equal(fetches,0);
 });
@@ -139,7 +139,7 @@ test('JD successful gallery is reused briefly across editor reloads; errors are 
  w.ctx.chrome.permissions.contains=async()=>false;
  assert.equal((await w.send({type:'CAPTURE_JD_IMAGES',sku:'123'})).success,false);
  w.ctx.chrome.permissions.contains=async()=>true;
- vm.runInContext('jdImageCache.get("123").time -= 11 * 60 * 1000',w.ctx);
+ vm.runInContext('productImageCache.get("123").time -= 11 * 60 * 1000',w.ctx);
  assert.equal((await w.send({type:'CAPTURE_JD_IMAGES',sku:'123'})).success,true);assert.equal(reads,2);
 });
 
@@ -217,6 +217,49 @@ test('capture handoff expiry never restores a previous result',async()=>{
  const opened=await w.send({type:'CAPTURE_OPEN',capture:{kind:'purchase',sourceKey:'jd:123',draft:{items:[]}}});
  vm.runInContext('for (const transfer of captureTransfers.values()) transfer.expiresAt = 0',w.ctx);
  assert.equal((await w.send({type:'CAPTURE_TAKE',id:opened.data.id})).success,false);
+});
+
+test('Taobao gallery matches only the exact item across Tmall redirects and shares no data with JD', async () => {
+  const {JSDOM} = require('jsdom');
+  const dom = new JSDOM(fs.readFileSync(path.join(root, 'tests/fixtures/tmall-product.html'), 'utf8'),
+    {url:'https://detail.tmall.com/item.htm?skuId=777&id=123', runScripts:'outside-only'});
+  const w = worker(async () => { throw new Error('No network expected'); });
+  const message = {type:'CAPTURE_TAOBAO_IMAGES', sku:'123'};
+  const reads = [];
+  w.ctx.chrome.tabs.query = async () => [{id:1,url:'https://item.taobao.com/item.htm?id=1234'}, {id:2,url:dom.window.location.href}];
+  w.ctx.chrome.scripting = {executeScript:async details => {
+    reads.push(details.target.tabId);
+    if (details.files) {
+      for (const script of details.files) dom.window.eval(fs.readFileSync(path.join(root,script),'utf8'));
+      return [];
+    }
+    return [{result:await dom.window.eval('(' + details.func.toString() + ')')(...details.args)}];
+  }};
+  try {
+    const result = await w.send(message);
+    assert.equal(result.success,true);
+    assert.deepEqual([...result.data.images],['https://img.alicdn.com/one.jpg','https://img.alicdn.com/two.png']);
+    assert.deepEqual(reads,[2,2]);
+    assert.equal(vm.runInContext('productImageCache.has("123")',w.ctx),false);
+    assert.equal((await w.send({...message,sku:'123&other=456'})).success,false);
+    w.ctx.chrome.permissions.contains = async () => false;
+    assert.equal((await w.send(message)).success,false);
+  } finally { dom.window.close(); }
+});
+
+test('Taobao closes only the temporary tab after a login redirect', async () => {
+  const w = worker(async () => { throw new Error('No network expected'); });
+  const removed = [];
+  w.ctx.chrome.tabs.create = async ({active,url}) => {
+    assert.equal(active,false);
+    assert.equal(url,'https://item.taobao.com/item.htm?id=123');
+    return {id:777};
+  };
+  w.ctx.chrome.tabs.get = async () => ({status:'complete',url:'https://login.taobao.com/'});
+  w.ctx.chrome.tabs.remove = async id => removed.push(id);
+  const result = await w.send({type:'CAPTURE_TAOBAO_IMAGES',sku:'123'});
+  assert.match(result.error,/登录/);
+  assert.deepEqual(removed,[777]);
 });
 
 test('wardrobe category tree only allows scoped GET without a body', async () => {

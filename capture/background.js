@@ -1,6 +1,6 @@
 /* Privileged capture transport. Only extension pages may call these messages. */
 importScripts('capture/core.js');
-importScripts('capture/jd-images.js');
+importScripts('capture/jd-images.js', 'capture/taobao-images.js');
 const captureRequests = new Map();
 // One-time transfer to the editor, never a persistent draft or saved-record cache.
 const captureTransfers = new Map();
@@ -11,8 +11,8 @@ const captureCleanup = (async () => {
 })();
 const CAPTURE_PATHS = /^\/capture\/(?:options|(?:douban|purchase)\/(?:preview|commit))$/;
 const IMAGE_HOSTS = ['doubanio.com', '360buyimg.com', 'alicdn.com', 'taobaocdn.com'];
-const jdImageRequests = new Map();
-const jdImageCache = new Map();
+const productImageRequests = new Map();
+const productImageCache = new Map();
 function jdRedirectError(tab, expected) {
   if (!tab.url) return new Error('京东商品页已跳转，暂时无法读取图片；已登录也可能需要安全验证，请打开商品页查看后重试');
   const current = new URL(tab.url);
@@ -21,13 +21,27 @@ function jdRedirectError(tab, expected) {
   if (current.hostname === 'passport.jd.com' || current.hostname === 'plogin.m.jd.com') return new Error('商品页跳转到了京东登录页，请打开商品页确认登录后重试');
   return new Error('京东商品页发生跳转，暂时无法读取图片，请打开商品页查看后重试');
 }
-async function readJdProductTab(tabId, url, waitMs = 8000) {
-  await chrome.scripting.executeScript({target: {tabId}, files: ['capture/jd-images.js']});
-  const results = await chrome.scripting.executeScript({target: {tabId}, func: async (expected, timeout) => {
-    if (location.origin + location.pathname !== expected) return [];
-    const read = () => AioJdImages.fromDocument(document);
-    // The current JD page renders its gallery after the document itself has loaded.
-    const hasGallery = () => document.querySelector('#spec-list img, .spec-list img, .preview-list img, .preview-wrap .image-carousel.thumbnails img, #spec-img');
+function productRedirectError(tab, url, taobao) {
+  if (!taobao) return jdRedirectError(tab, url);
+  if (matchesTaobaoTab(tab.url, url)) return null;
+  return new Error('淘宝商品页已跳转，请打开商品页确认登录或完成验证后重试');
+}
+function matchesTaobaoTab(value, url) {
+  const id = AioCapture.taobaoProduct(value);
+  return id && id === AioCapture.taobaoProduct(url) && AioTaobaoImages.origins.includes(new URL(value).origin + '/*');
+}
+async function readProductTab(tabId, url, taobao, waitMs = 8000) {
+  await chrome.scripting.executeScript({target: {tabId}, files: taobao ? ['capture/core.js', 'capture/taobao-images.js'] : ['capture/jd-images.js']});
+  const results = await chrome.scripting.executeScript({target: {tabId}, func: async (expected, timeout, taobao) => {
+    const matches = () => taobao
+      ? AioTaobaoImages.origins.includes(location.origin + '/*') && AioCapture.taobaoProduct(location.href) === AioCapture.taobaoProduct(expected)
+      : location.origin + location.pathname === expected;
+    if (!matches()) return [];
+    const read = () => matches() ? (taobao ? AioTaobaoImages : AioJdImages).fromDocument(document) : [];
+    // Both sites render the gallery asynchronously. Metadata alone may be incomplete.
+    const hasGallery = () => document.querySelector(taobao
+      ? '#picGalleryEle img[class*="thumbnailPic"], #J_UlThumb img'
+      : '#spec-list img, .spec-list img, .preview-list img, .preview-wrap .image-carousel.thumbnails img, #spec-img');
     if (hasGallery() && read().length) return read();
     return new Promise(resolve => {
       let timer;
@@ -36,65 +50,67 @@ async function readJdProductTab(tabId, url, waitMs = 8000) {
       observer.observe(document.documentElement, {childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data-src', 'data-url', 'data-lazy-img']});
       timer = setTimeout(finish, timeout);
     });
-  }, args: [url, waitMs]});
-  return AioJdImages.unique(results[0]?.result || []);
+  }, args: [url, waitMs, taobao]});
+  return (taobao ? AioTaobaoImages : AioJdImages).unique(results[0]?.result || []);
 }
-async function waitForJdTab(tabId, url) {
+async function waitForProductTab(tabId, url, taobao) {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     const tab = await chrome.tabs.get(tabId);
     if (tab.status === 'complete') {
-      const error = jdRedirectError(tab, url);
+      const error = productRedirectError(tab, url, taobao);
       if (error) throw error;
       return;
     }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  throw new Error('京东商品页加载超时，请稍后重试');
+  throw new Error('商品页加载超时，请稍后重试');
 }
-async function loadJdImages(sku, url) {
-  if (!await chrome.permissions.contains({origins: ['https://item.jd.com/*']})) throw new Error('请允许读取京东商品页');
-  const tabs = await chrome.tabs.query({url: `https://item.jd.com/${sku}.html*`});
+async function loadProductImages(sku, url, taobao) {
+  const tabs = await chrome.tabs.query({url: taobao ? AioTaobaoImages.origins.map(origin => origin.replace('/*', '/item.htm*')) : `https://item.jd.com/${sku}.html*`});
   for (const tab of tabs) {
+    if (taobao && !matchesTaobaoTab(tab.url, url)) continue;
     try {
-      const images = await readJdProductTab(tab.id, url);
+      const images = await readProductTab(tab.id, url, taobao);
       if (images.length) return {images};
     } catch { /* A closed or navigating tab can fall back to a temporary product tab. */ }
   }
-  // Use the browser's existing JD session; an extra anonymous HTML fetch cannot
+  // Use the current browser session; an extra anonymous HTML fetch cannot
   // render the dynamic gallery and needlessly repeats the product request.
   let temporaryTab;
   try {
     temporaryTab = await chrome.tabs.create({url, active: false});
-    await waitForJdTab(temporaryTab.id, url);
+    await waitForProductTab(temporaryTab.id, url, taobao);
     let images;
-    try { images = await readJdProductTab(temporaryTab.id, url); }
-    catch (error) { throw jdRedirectError(await chrome.tabs.get(temporaryTab.id), url) || error; }
-    if (!images.length) throw jdRedirectError(await chrome.tabs.get(temporaryTab.id), url) || new Error('京东商品图片暂未加载，请打开商品页完成加载后重试');
+    try { images = await readProductTab(temporaryTab.id, url, taobao); }
+    catch (error) { throw productRedirectError(await chrome.tabs.get(temporaryTab.id), url, taobao) || error; }
+    if (!images.length) throw productRedirectError(await chrome.tabs.get(temporaryTab.id), url, taobao) || new Error('商品图片暂未加载，请打开商品页完成加载后重试');
     return {images};
   } catch (error) {
-    if (/^(京东|商品页跳转)/.test(error.message)) throw error;
+    if (/^(京东|淘宝|商品页跳转|商品图片)/.test(error.message)) throw error;
     throw new Error('商品页读取失败，请打开商品页查看后重试');
   } finally {
     // Only close the tab this request created; never close an existing user tab.
     if (temporaryTab?.id != null) await chrome.tabs.remove(temporaryTab.id).catch(() => {});
   }
 }
-async function captureJdImages(sku) {
-  const url = AioJdImages.productUrl(sku);
-  if (!await chrome.permissions.contains({origins: ['https://item.jd.com/*']})) throw new Error('请允许读取京东商品页');
-  const cached = jdImageCache.get(sku);
+async function captureProductImages(sku, taobao) {
+  const url = (taobao ? AioTaobaoImages : AioJdImages).productUrl(sku);
+  const origins = taobao ? AioTaobaoImages.origins : ['https://item.jd.com/*'];
+  if (!await chrome.permissions.contains({origins})) throw new Error(taobao ? '请允许读取淘宝和天猫商品页' : '请允许读取京东商品页');
+  const key = taobao ? 'taobao:' + sku : sku;
+  const cached = productImageCache.get(key);
   if (cached && Date.now() - cached.time < 10 * 60 * 1000) return cached.data;
-  jdImageCache.delete(sku);
-  if (jdImageRequests.has(sku)) return jdImageRequests.get(sku);
-  const request = loadJdImages(sku, url);
-  jdImageRequests.set(sku, request);
+  productImageCache.delete(key);
+  if (productImageRequests.has(key)) return productImageRequests.get(key);
+  const request = loadProductImages(sku, url, taobao);
+  productImageRequests.set(key, request);
   try {
     const data = await request;
-    if (jdImageCache.size >= 100) jdImageCache.delete(jdImageCache.keys().next().value);
-    jdImageCache.set(sku, {time: Date.now(), data});
+    if (productImageCache.size >= 100) productImageCache.delete(productImageCache.keys().next().value);
+    productImageCache.set(key, {time: Date.now(), data});
     return data;
-  } finally { jdImageRequests.delete(sku); }
+  } finally { productImageRequests.delete(key); }
 }
 async function captureUpload(data) {
   if (!['read', 'movie', 'device', 'wardrobe_item'].includes(data.bizType)) throw new Error('无效图片业务类型');
@@ -189,7 +205,7 @@ async function captureMessage(message) {
     for (const [key, transfer] of captureTransfers) if (transfer.expiresAt <= now) captureTransfers.delete(key);
     if (captureTransfers.size >= 20) throw new Error('待打开页面过多，请稍后重试');
     const id = crypto.randomUUID();
-    captureTransfers.set(id, {data: {kind: data.kind, draft: data.draft, warnings: data.warnings || [], scope: config.scope}, expiresAt: now + 60000});
+    captureTransfers.set(id, {data: {kind: data.kind, draft: data.draft, ...(data.product ? {product: data.product} : {}), warnings: data.warnings || [], scope: config.scope}, expiresAt: now + 60000});
     try { await chrome.tabs.create({url: chrome.runtime.getURL(`capture.html?transfer=${id}`)}); }
     catch (error) { captureTransfers.delete(id); throw error; }
     return {id};
@@ -216,7 +232,8 @@ async function captureMessage(message) {
   }
   if (message.type === 'CAPTURE_UPLOAD') return captureUpload(message);
   if (['CAPTURE_ASSET_GET', 'CAPTURE_ASSET_UPDATE'].includes(message.type)) return captureAsset(message);
-  if (message.type === 'CAPTURE_JD_IMAGES') return captureJdImages(message.sku);
+  if (message.type === 'CAPTURE_JD_IMAGES') return captureProductImages(message.sku, false);
+  if (message.type === 'CAPTURE_TAOBAO_IMAGES') return captureProductImages(message.sku, true);
   throw new Error('不支持的操作');
 }
 chrome.runtime.onMessage.addListener((message, sender, respond) => {

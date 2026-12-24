@@ -52,6 +52,9 @@ async function popup({
 test('only Douban movie details show and read automatic sync settings', async () => {
   for (const [url, action, sync] of [
     [jdOrder, '录入设备／衣柜', false],
+    ['https://detail.tmall.com/item.htm?id=123&skuId=456', '录入设备／衣柜', false],
+    ['https://item.taobao.com/item.htm?id=123', '录入设备／衣柜', false],
+    ['https://detail.tmall.com/item.htm?skuId=456', '', false],
     ['https://trade.taobao.com/trade/detail/trade_order_detail.htm?bizOrderId=123', '录入设备／衣柜', false],
     ['https://book.douban.com/subject/123/', '加入阅读', false],
     [capture.draft.url, '加入观影', true],

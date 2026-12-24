@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "aiolife for Chrome",
   "version": "1.3.0",
-  "description": "AIO Life 浏览器助手：B 站收藏、豆瓣书影音一键入库、京东淘宝订单录入。",
+  "description": "AIO Life 浏览器助手：B 站收藏、豆瓣书影音一键入库、京东订单、淘宝和天猫订单及商品录入。",
   "permissions": [
     "storage",
     "activeTab",

@@ -7,12 +7,12 @@ function setup(seed, handle, url = `https://extension.test/capture.html?transfer
  const html=fs.readFileSync(path.join(root,'capture.html'),'utf8');const dom=new JSDOM(html,{url,runScripts:'outside-only'});const w=dom.window;
  const store={}, calls=[];let transfer=structuredClone(seed);w.structuredClone=structuredClone;w.TextEncoder=TextEncoder;Object.defineProperty(w.crypto,'subtle',{value:require('node:crypto').webcrypto.subtle});
  w.chrome={runtime:{sendMessage:async message=>{calls.push(structuredClone(message));if(message.type==='CAPTURE_CONFIG_GET')return {success:true,data:{base:'https://aiolife.top/api',scope:'test',configured:true,handoffProtocol:HANDOFF_PROTOCOL,...configOverrides}};try{if(message.path==='/capture/purchase/preview')return {success:true,data:await purchasePreview(message)};if(message.type==='CAPTURE_TAKE'){if(!transfer)throw new Error('采集页面已失效');const data=transfer;transfer=null;return {success:true,data};}return {success:true,data:await handle(message,calls)}}catch(e){return {success:false,error:e.message};}}},storage:{local:{get:async()=>{throw new Error('Editor must not read local storage');},set:async()=>{throw new Error('Editor must not write local storage');},remove:async()=>{throw new Error('Editor must not use local storage');}}},permissions:{request:async()=>false,contains:async()=>false}};
- for(const script of ['core','jd-images','ui'])w.eval(fs.readFileSync(path.join(root,'capture',script+'.js'),'utf8'));
+ for(const script of ['core','jd-images','wardrobe-art.generated','wardrobe-categories','ui'])w.eval(fs.readFileSync(path.join(root,'capture',script+'.js'),'utf8'));
  return {w,store,calls,close:async()=>{await until(()=>w.document.querySelector('form').getAttribute('aria-busy')!=='true');dom.window.close();},document:w.document};
 }
 function change(ctx, selector, value){const input=ctx.document.querySelector(selector);assert(input,selector);input.value=value;input.dispatchEvent(new ctx.w.Event(input.tagName==='SELECT'?'change':'input',{bubbles:true}));}
 function submit(ctx){ctx.document.querySelector('form').dispatchEvent(new ctx.w.Event('submit',{bubbles:true,cancelable:true}));}
-const opts={deviceTypes:[],deviceStatuses:[],wardrobeCategories:[]};
+const opts={deviceTypes:[],deviceStatuses:[]};
 test('purchase saves only original assets; timeout requires manual same-key retry; success disables repeat',async()=>{
  let attempts=0;const commits=[];
  const ctx=setup(purchase,async message=>{
@@ -539,4 +539,104 @@ test('source lookup keeps creation disabled until the server responds',async()=>
   release({existingAssets:[],warnings:[]});
   await until(()=>!ctx.document.querySelector('#editor').inert);
  }finally{await ctx.close();}
+});
+
+const categoryTree = [
+  {id:'1',name:'上衣',icon:'shirt',preset:true,children:[
+    {id:'9007199254740993123',name:'T恤',icon:'shirt',preset:true}, {id:'102',name:'衬衫'}]},
+  {id:'2',name:'通勤',children:[{id:'202',name:'衬衫'}]}
+];
+function enableDialogs(ctx) {
+  ctx.w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  ctx.w.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new ctx.w.Event('close')); };
+}
+test('wardrobe choice uses the real tree path and exact IDs, with shared loading and cross-group search', async () => {
+  let reads = 0, commit;
+  const ctx = setup(purchase, async message => {
+    if (message.path === '/capture/options') return opts;
+    if (message.path === '/wardrobe/categories') {
+      assert.equal(message.method,'GET');
+      assert.equal(message.scope,'test');
+      reads++;
+      return categoryTree;
+    }
+    if (message.path === '/capture/purchase/commit') { commit = message.body; throw new Error('stop after payload'); }
+    throw new Error('unexpected request');
+  });
+  enableDialogs(ctx);
+  try {
+    const doc = ctx.document;
+    await until(() => doc.querySelector('[data-field="choice"]') && !doc.querySelector('#commit').disabled);
+    for (const node of doc.querySelectorAll('[data-field="choice"]')) {
+      node.value = 'wardrobe'; node.dispatchEvent(new ctx.w.Event('change'));
+    }
+    assert.equal(reads,0);
+    const [first, second] = doc.querySelectorAll('.category-trigger');
+    first.click();
+    await until(() => doc.querySelector('.category-root'));
+    assert.equal(doc.querySelectorAll('nav button').length,2);
+    doc.querySelectorAll('nav button')[1].click();
+    assert.equal(first.value,'');
+    change(ctx,'dialog input','衬衫');
+    assert.equal(doc.querySelector('dialog nav'),null);
+    assert.deepEqual([...doc.querySelectorAll('.category-choice')].map(n => n.textContent),['上衣 / 衬衫','通勤 / 衬衫']);
+    change(ctx,'dialog input','t恤');
+    doc.querySelector('[aria-label="上衣 / T恤"]').click();
+    assert.equal(first.value,'9007199254740993123');
+    assert.equal(first.textContent,'上衣 / T恤');
+    assert.match(first.querySelector('img').src,/^data:image\/svg/);
+    second.click();
+    await until(() => doc.querySelector('.category-root'));
+    doc.querySelector('.category-root[aria-label="通勤"]').click();
+    assert.equal(reads,1);
+    submit(ctx);
+    await until(() => commit);
+    assert.deepEqual(Array.from(commit.assets, a => a.fields.categoryId),['9007199254740993123','2']);
+  } finally { await ctx.close(); }
+});
+
+test('editing a garment preserves the saved selection on load errors, supports retry and explicit clear', async () => {
+  const seed = savedPurchaseSeed();
+  seed.result.assets[0].kind = 'wardrobe';
+  const current = {name:'上衣',id:seed.result.assets[0].id,categoryId:'202'};
+  let reads = 0, patch;
+  const ctx = setup(seed, async message => {
+    if (message.path === '/capture/options') return opts;
+    if (message.path === '/wardrobe/categories') {
+      reads++;
+      if (reads === 1) throw new Error('离线');
+      if (reads === 2) return [{id:42,name:'不可用'}];
+      return categoryTree;
+    }
+    if (message.type === 'CAPTURE_ASSET_GET') return current;
+    if (message.type === 'CAPTURE_ASSET_UPDATE') {
+      patch = message.changes;
+      return {...current,categoryId:null};
+    }
+    throw new Error('unexpected request');
+  });
+  enableDialogs(ctx);
+  try {
+    const doc = ctx.document;
+    const trigger = () => doc.querySelector('.category-trigger');
+    await until(() => trigger()?.textContent.includes('点击重试'));
+    assert.equal(trigger().value,'202');
+    assert.equal(doc.querySelector('#commit').disabled,true);
+    trigger().click();
+    await until(() => doc.querySelector('.category-error'));
+    doc.querySelector('.category-error button').click();
+    await until(() => doc.querySelector('.category-root'));
+    assert.equal(trigger().textContent,'通勤 / 衬衫');
+    assert.equal(doc.querySelector('[aria-current="true"]').textContent,'通勤');
+    assert.equal(doc.querySelector('[aria-pressed="true"].category-choice').textContent,'衬衫');
+    doc.querySelector('.category-close').click();
+    assert.equal(trigger().value,'202');
+    trigger().click();
+    await until(() => doc.querySelector('.category-root'));
+    doc.querySelector('.category-controls button').click();
+    assert.equal(trigger().textContent,'未分类');
+    submit(ctx);
+    await until(() => patch);
+    assert.deepEqual(structuredClone(patch),{categoryId:''});
+  } finally { await ctx.close(); }
 });

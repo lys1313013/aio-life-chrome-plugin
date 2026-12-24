@@ -203,6 +203,10 @@ async function captureMessage(message) {
     return transfer.data;
   }
   if (message.type === 'CAPTURE_API') {
+    if (message.path === '/wardrobe/categories') {
+      if (message.method !== 'GET' || message.body !== undefined || !message.scope) throw new Error('不支持的接口');
+      return AioApi.request(message.path, {scope: message.scope});
+    }
     if (!CAPTURE_PATHS.test(message.path) || !['GET', 'POST'].includes(message.method || 'GET')) throw new Error('不支持的接口');
     const key = message.body?.idempotencyKey && `${message.scope}:${message.path}:${message.body.idempotencyKey}`;
     if (key && captureRequests.has(key)) return captureRequests.get(key);

@@ -19,7 +19,22 @@ function fixture(kind) {
 }
 async function fakeApi(message) {
   const b = message.body, p = message.path.split('?')[0];
-  if (p === '/capture/options') return {deviceTypes:[{id:'103',name:'电脑外设'}],deviceStatuses:[{id:'104',name:'使用中'}],wardrobeCategories:[{id:'105',name:'上装'}]};
+  if (p === '/capture/options') return {deviceTypes:[{id:'103',name:'电脑外设'}],deviceStatuses:[{id:'104',name:'使用中'}]};
+  if (p === '/wardrobe/categories') return [
+    {id:'1',name:'上衣',icon:'shirt',preset:true,children:[
+      {id:'9007199254740993101',name:'T恤',icon:'shirt',preset:true},
+      {id:'102',name:'衬衫',icon:'shirt',preset:true}, {id:'103',name:'卫衣',icon:'shirt',preset:true},
+      {id:'104',name:'Polo衫',icon:'lucide-lab:shirt-folded-buttons',preset:true},
+      {id:'105',name:'打底衫',icon:'lucide-lab:shirt-long-sleeve',preset:true},
+      {id:'106',name:'背心',icon:'lucide-lab:vest',preset:true}]},
+    {id:'2',name:'下装',icon:'pants',preset:true,children:[
+      {id:'201',name:'牛仔裤',icon:'pants',preset:true}, {id:'202',name:'休闲裤',icon:'pants',preset:true},
+      {id:'203',name:'裙子',icon:'skirt',preset:true}, {id:'204',name:'短裤',icon:'lucide-lab:shorts',preset:true}]},
+    {id:'3',name:'鞋子',icon:'shoe',preset:true,children:[
+      {id:'301',name:'运动鞋',icon:'shoe',preset:true}, {id:'302',name:'皮鞋',icon:'shoe',preset:true},
+      {id:'303',name:'拖鞋',icon:'shoe',preset:true}]},
+    {id:'4',name:'通勤',preset:false,children:[{id:'401',name:'衬衫',preset:false}]}
+  ];
   if (p === '/capture/douban/preview') return {draft:{...b.metadata,url:b.url,mediaType:'book',subjectId:'1084336',status:'not_started',currentProgress:0},existing:doubanSaved,warnings:[]};
   if (p === '/capture/douban/commit') { doubanSaved={id:'9007199254740993101',version:'v1',fields:b.fields}; return {id:doubanSaved.id,mediaType:'book',operation:b.action==='update'?'updated':'created',version:'v1'}; }
   if (p === '/capture/purchase/preview') {
@@ -79,7 +94,7 @@ http.createServer(async (req,res)=>{
         return send(res,200,{success:response.ok&&result.code===0,data:result.data,error:result.message});
       }
       if(message.type!=='CAPTURE_API') return send(res,200,{success:false,error:'该UI harness未模拟图片上传；请用扩展或无图保存'});
-      if(!/^\/capture\//.test(message.path)) throw new Error('Unsupported endpoint');
+      if(!/^\/capture\//.test(message.path) && !(message.path==='/wardrobe/categories' && message.method==='GET' && !message.body)) throw new Error('Unsupported endpoint');
       if(!apiBase) return send(res,200,{success:true,data:await fakeApi(message)});
       const response=await fetch(apiBase.replace(/\/$/,'')+message.path,{method:message.method,headers:{'Content-Type':'application/json',Authorization:process.env.CAPTURE_TEST_TOKEN||''},body:message.body?JSON.stringify(message.body):undefined});
       const result=await response.json();

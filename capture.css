@@ -85,3 +85,67 @@ html:has(.cover-viewer[open]) { overflow: hidden; }
 .cover-toolbar { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 12px; }
 .cover-toolbar span { min-width: 120px; text-align: center; font-variant-numeric: tabular-nums; }
 .cover-toolbar button { width: 36px; height: 36px; padding: 0; border-radius: 50%; background: #292a2e; border-color: #555; color: white; font-size: 24px; line-height: 1; }
+
+/* Wardrobe category picker */
+.category-trigger {
+  display: flex; align-items: center; gap: 8px; min-width: 0; text-align: left;
+  background: var(--bg); padding: 8px 12px; min-height: 40px; border-radius: 8px;
+}
+.category-trigger span, .category-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.category-trigger img, .category-root img { width: 22px; height: 22px; flex: none; }
+.category-trigger::after {
+  content: ''; width: 6px; height: 6px; transform: rotate(45deg); margin: -3px 4px 0 auto;
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; flex: none;
+}
+body:has(.category-dialog[open]) { overflow: hidden; }
+.category-dialog {
+  width: min(560px, calc(100vw - 24px)); height: min(670px, calc(100dvh - 32px));
+  padding: 20px; border: none; border-radius: 20px; color: var(--text); background: var(--surface);
+  box-shadow: 0 24px 80px #0003; overflow: hidden;
+}
+.category-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
+.category-dialog::backdrop { background: rgb(0 0 0 / 42%); }
+.category-dialog header, .category-controls, .category-body { display: flex; align-items: center; gap: 12px; }
+.category-dialog h2 { font-size: 18px; flex: none; }
+.category-current { color: var(--muted); font-size: 13px; }
+.category-close { padding: 0; margin-left: auto; border: none; font-size: 23px; width: 32px; height: 32px; flex: none; }
+.category-controls input {
+  width: 100%; min-width: 0; background: var(--surface-muted); color: inherit;
+  border-radius: 10px; border: none; padding: 11px 14px;
+}
+.category-body { min-height: 0; flex: 1; align-items: stretch; }
+.category-body nav, .category-list {
+  position: relative; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
+.category-body nav { width: 21%; flex: none; padding: 3px; background: var(--surface-muted); border-radius: 12px; }
+.category-list { flex: 1; min-width: 0; padding-inline: 3px; }
+.category-body nav + .category-list > section:last-child { min-height: 100%; }
+.category-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(82px, 100%), 1fr)); align-content: start; gap: 6px; }
+.category-grid + .category-grid { margin-top: 16px; }
+.category-body button { border: none; background: transparent; min-width: 0; overflow-wrap: anywhere; }
+.category-body button:focus-visible { outline-offset: -2px; }
+.category-dialog button:hover { background: var(--surface-muted); }
+.category-body nav button { display: block; width: 100%; padding: 11px 4px; color: var(--muted); }
+.category-body nav button:hover { color: var(--text); }
+.category-body nav [aria-current="true"] { background: var(--surface); color: var(--accent); font-weight: 650; box-shadow: 0 1px 4px #0001; }
+.category-choice, .category-root { display: flex; align-items: center; gap: 7px; padding: 8px; }
+.category-root, .category-long { grid-column: 1 / -1; min-height: 40px; text-align: left; }
+.category-root { font-size: 15px; font-weight: 650; }
+.category-root small { margin-left: auto; color: var(--muted); font-weight: 400; white-space: nowrap; }
+.category-choice { justify-content: center; flex-direction: column; font-size: 13px; min-height: 56px; }
+.category-choice img { width: 42px; height: 42px; }
+.category-choice.category-long { justify-content: flex-start; flex-direction: row; }
+.category-body [aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent); font-weight: 650; box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.category-root[aria-pressed="true"] small { visibility: hidden; }
+.category-error, .category-body [role="status"] { grid-column: 1 / -1; margin: auto; text-align: center; color: var(--muted); line-height: 1.7; }
+.category-error button { color: var(--accent); font-weight: 600; }
+@media (max-width: 500px) {
+  .category-dialog { padding: 14px; }
+  .category-body { gap: 6px; }
+  .category-body nav { width: 25%; }
+  .category-grid { grid-template-columns: repeat(auto-fit, minmax(min(76px, 100%), 1fr)); }
+  .category-body nav button { font-size: 13px; }
+}

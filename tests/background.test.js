@@ -218,3 +218,23 @@ test('capture handoff expiry never restores a previous result',async()=>{
  vm.runInContext('for (const transfer of captureTransfers.values()) transfer.expiresAt = 0',w.ctx);
  assert.equal((await w.send({type:'CAPTURE_TAKE',id:opened.data.id})).success,false);
 });
+
+test('wardrobe category tree only allows scoped GET without a body', async () => {
+  let reads = 0;
+  const tree = [{id:'100',name:'上衣',children:[{id:'9007199254740993123',name:'衬衫'}]}];
+  const w = worker(async (url, options) => {
+    reads++;
+    assert.equal(url,'https://api.test.invalid/api/wardrobe/categories');
+    assert.equal(options.method,'GET');
+    assert.equal(options.body,undefined);
+    return new Response(JSON.stringify({code:0,data:tree}));
+  });
+  const scope = (await w.send({type:'CAPTURE_CONFIG_GET'})).data.scope;
+  const request = {type:'CAPTURE_API',path:'/wardrobe/categories',method:'GET',scope};
+  assert.deepEqual((await w.send(request)).data,tree);
+  for (const patch of [{method:'POST'},{method:'PUT'},{method:'DELETE'},{scope:''},{scope:'changed'},
+    {body:{}},{path:'/wardrobe/categories/100'},{path:'/wardrobe/categories?userId=2'}]) {
+    assert.equal((await w.send({...request,...patch})).success,false);
+  }
+  assert.equal(reads,1);
+});

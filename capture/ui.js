@@ -82,6 +82,7 @@ function updateSaveState() {
   $('commit').textContent = saved ? '已保存' : state.uncertain ? '核实后按原请求重试' : '确认保存';
   $('save-hint').textContent = state.kind === 'purchase' ? saved ? '物品已保存，读取当前信息后即可继续修改。' : state.uncertain ? '上次提交结果不确定，请先到设备／衣柜核实。只在确认需要重试时使用原请求，超过 24 小时不要重试。' : '' : valid ? '' : '修改后请重新预览。';
 }
+const wardrobeCategoryField = createWardrobeCategoryField(el, () => api('/wardrobe/categories'), change);
 function optionPairs(name) { return (options[name] || []).map(row => [String(row.id), row.name]); }
 function field(target, key, label, {type = 'text', values, required = false, wide = false, disabled = false, min, max, step, onchange, placeholder} = {}) {
   const input = values ? el('select', {disabled, required}, values.map(([value, title]) => el('option', {value}, title))) : el(type === 'textarea' ? 'textarea' : 'input', {type: type === 'textarea' ? undefined : type, required, disabled, min, max, step, placeholder});
@@ -389,7 +390,7 @@ function assetsFor(item, index) {
       const f = choice.fields ||= {name: item.title};
       const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
       if (kind === 'device') grid.append(field(f, 'type', '设备类型', {values: [['', '未分类'], ...optionPairs('deviceTypes')]}), field(f, 'status', '设备状态', {values: [['', '未设置'], ...optionPairs('deviceStatuses')]}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
-      else grid.append(field(f, 'categoryId', '衣物分类', {values: [['', '未分类'], ...optionPairs('wardrobeCategories')]}), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
+      else grid.append(wardrobeCategoryField(f), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
       grid.append(imageControl(f, item.imageUrl, false, {item, choice}));
       detail.append(grid);
     }
@@ -490,7 +491,7 @@ function savedAssetsEditor() {
     };
     const grid = fields(field(f, 'name', '物品名称', {required: true, wide: true}));
     if (edit.kind === 'device') grid.append(field(f, 'type', '设备类型', {values: values('type', 'deviceTypes', '未分类')}), field(f, 'status', '设备状态', {values: values('status', 'deviceStatuses', '未设置')}), field(f, 'remark', '设备备注', {type: 'textarea', wide: true}));
-    else grid.append(field(f, 'categoryId', '衣物分类', {values: values('categoryId', 'wardrobeCategories', '未分类')}), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
+    else grid.append(wardrobeCategoryField(f), field(f, 'brand', '品牌'), field(f, 'color', '颜色'), field(f, 'size', '尺码'), field(f, 'remark', '衣物备注', {type: 'textarea', wide: true}));
     const item = state.draft.items.find(item => item.sourceItemId === edit.sourceItemId) || {};
     grid.append(imageControl(f, item.imageUrl, Boolean(edit.base.fileId), {item, choice: edit}));
     return panel(`第 ${index + 1} 件 · ${edit.kind === 'device' ? '设备' : '衣物'}`, el('p', {class: 'small'}, assetLink(edit, '已保存物品')), grid);

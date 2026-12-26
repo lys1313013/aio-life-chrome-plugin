@@ -312,7 +312,7 @@ test('B站页面菜单与弹窗状态一致，点击后经后台发送正确状�
   for (const [tag, status] of tags) {
     const app = worker();
     const dom = new JSDOM('<ul class="more-ops-list"></ul>', {
-      url: 'https://www.bilibili.com/video/BVtarget?p=2', runScripts: 'outside-only'
+      url: 'https://www.bilibili.com/video/BVtarget?p=2', runScripts: 'outside-only', pretendToBeVisual: true
     });
     const w = dom.window;
     const observers = [];
